@@ -120,9 +120,9 @@ function configAt(path) {
 }
 function identity(c) {
   const files=[];
-  const add=path=>files.push({path:slash(resolve(path)),sha256:hash(bytes(path))});
+  const add=(path,id=slash(resolve(path)))=>files.push({path:id,sha256:hash(bytes(path))});
   add(c.project);add(join(c.engine,'Engine','Build','Build.version'));
-  const editor=join(c.engine,'Engine','Binaries','Win64','UnrealEditor.exe');add(editor);add(SELF);add(SCRIPT);
+  const editor=join(c.engine,'Engine','Binaries','Win64','UnrealEditor.exe');add(editor);add(SELF,'plugin:unreal-import.mjs');add(SCRIPT,'plugin:unreal_import_native.py');
   for(const path of c.inputs)add(path);
   for(const folder of [join(c.projectRoot,'Config'),join(c.projectRoot,'Binaries'),join(c.projectRoot,'Plugins')])for(const item of inventory(folder))add(join(folder,item.path));
   const engineRoot=join(c.engine,'Engine');

@@ -6,8 +6,29 @@ import { randomUUID } from 'node:crypto';
 import { inventory, pack, fileIdentity, write, digest, now } from './files.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '../../..');
+const RUNTIME_DIRS = [
+  'scripts/lib/unreal-remote',
+  'scripts/lib/unreal-verify',
+  'scripts/lib/unreal-run',
+  'scripts/agent-verify',
+];
+const RUNTIME_FILES = ['examples/unreal/automation_test/automation_report.mjs'];
+const includeRuntimeMember = rel =>
+  !rel.endsWith('.test.mjs') &&
+  !rel.endsWith('/README.md') &&
+  rel !== 'README.md' &&
+  !/(?:^|\/)fixtures\//.test(rel) &&
+  rel !== 'scripts/lib/unreal-run/native-acceptance.mjs';
+
 export function runtimePackage(directory) {
-  const members = ['scripts', 'examples/unreal/automation_test'].flatMap(sub => inventory(join(root, sub)).map(m => ({ path: `${sub}/${m.path}`, source: join(root, sub, m.path) })));
+  const members = [
+    ...RUNTIME_DIRS.flatMap(sub =>
+      inventory(join(root, sub))
+        .map(m => ({ path: `${sub}/${m.path}`, source: join(root, sub, m.path) }))
+        .filter(m => includeRuntimeMember(m.path)),
+    ),
+    ...RUNTIME_FILES.map(path => ({ path, source: join(root, path) })),
+  ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const file = join(directory, 'runtime.uar'); pack(file, members); return { file, identity: fileIdentity(file) };
 }
 export function native(executable, args, { timeout, logs, onProgress = value => process.stderr.write(value + '\n') }) {

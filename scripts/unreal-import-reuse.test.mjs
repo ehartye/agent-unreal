@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync, symlinkSync, copyFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { importGlb } from '../skills/unreal-import/scripts/unreal-import.mjs';
 
@@ -34,7 +35,7 @@ appendFileSync(${JSON.stringify(join(root,'launches'))},'launch\\n');writeFileSy
   const execute = options => importGlb(join(root,'import.json'),{...options,runEditor});
   const output = join(root,'Project/Content/Generated/Example');
   const launches = () => existsSync(join(root,'launches')) ? readFileSync(join(root,'launches'),'utf8').trim().split('\n').length : 0;
-  return {root,execute,output,launches};
+  return {root,execute,output,launches,runEditor};
 }
 
 test('cold imports every generated package; unchanged skips the Editor; force regenerates',async()=>{
@@ -104,4 +105,39 @@ test('a broken destination link is rejected before creating any output',async t=
   try { symlinkSync(join(f.root,'missing-target'),f.output,process.platform==='win32'?'junction':'dir'); }
   catch(error) { if(error.code==='EPERM'){t.skip('symlink creation needs host permission');return;}throw error; }
   await assert.rejects(f.execute({}),/LINK_NOT_ALLOWED/);assert.equal(existsSync(join(f.root,'missing-target')),false);
+});
+test('if-changed reuses across plugin script directory moves and invalidates on script byte edits',async()=>{
+  const f=fixture();
+  const srcDir=dirname(fileURLToPath(new URL('../skills/unreal-import/scripts/unreal-import.mjs',import.meta.url)));
+  const copyScripts=dest=>{
+    mkdirSync(dest,{recursive:true});
+    copyFileSync(join(srcDir,'unreal-import.mjs'),join(dest,'unreal-import.mjs'));
+    copyFileSync(join(srcDir,'unreal_import_native.py'),join(dest,'unreal_import_native.py'));
+  };
+  const dirA=join(f.root,'plugin-cache','0.38.3','scripts');
+  const dirB=join(f.root,'plugin-cache','0.39.0','scripts');
+  copyScripts(dirA); copyScripts(dirB);
+  const { importGlb: importFromA }=await import(pathToFileURL(join(dirA,'unreal-import.mjs')).href);
+  const { importGlb: importFromB }=await import(pathToFileURL(join(dirB,'unreal-import.mjs')).href);
+
+  const importJson=join(f.root,'import.json');
+  const cold=await importFromA(importJson,{ifChanged:true,runEditor:f.runEditor});
+  assert.equal(cold.status,'built'); assert.equal(f.launches(),1);
+
+  const receipt=JSON.parse(readFileSync(cold.receipt,'utf8'));
+  const filePaths=receipt.identity.files.map(x=>x.path);
+  assert.ok(filePaths.includes('plugin:unreal-import.mjs'),'receipt identity must use logical key for unreal-import.mjs');
+  assert.ok(filePaths.includes('plugin:unreal_import_native.py'),'receipt identity must use logical key for unreal_import_native.py');
+  assert.ok(!filePaths.some(p=>p.includes('plugin-cache')),'receipt identity must not embed absolute plugin cache paths');
+
+  const warm=await importFromB(importJson,{ifChanged:true,runEditor:f.runEditor});
+  assert.equal(warm.status,'reused'); assert.equal(warm.key,cold.key); assert.equal(f.launches(),1);
+
+  appendFileSync(join(dirB,'unreal-import.mjs'),'\n// byte change\n');
+  const afterMjsEdit=await importFromB(importJson,{ifChanged:true,runEditor:f.runEditor});
+  assert.equal(afterMjsEdit.status,'built'); assert.notEqual(afterMjsEdit.key,cold.key); assert.equal(f.launches(),2);
+
+  appendFileSync(join(dirB,'unreal_import_native.py'),'\n# byte change\n');
+  const afterPyEdit=await importFromB(importJson,{ifChanged:true,runEditor:f.runEditor});
+  assert.equal(afterPyEdit.status,'built'); assert.notEqual(afterPyEdit.key,afterMjsEdit.key); assert.equal(f.launches(),3);
 });

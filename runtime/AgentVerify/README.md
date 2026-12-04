@@ -49,9 +49,12 @@ RHI, GPU, resolution, consumer profile, cache preparation and contention.
 Performance budgets require observed matching cache preparation and absent
 contention. Cross-hardware regression guards retain their limited claim.
 
-The descriptor's `Version`/`VersionName` **1** identify the observation API
-generation. The independently versioned plugin release and complete supplied
-source identity come from `source-version.json` at runtime. Local changes are
+The descriptor's `Version` **1** identifies the observation API generation. Its
+semver `VersionName` (`1.0.0`) and `source-version.json` `plugin_version`
+identify the independently versioned `AgentVerify` runtime release (decoupled
+from `agent-unreal` skill releases so `source-version.json` only changes when
+`AgentVerify` sources, descriptor or schemas change), and complete supplied
+source identity comes from `source-version.json` at runtime. Local changes are
 reported as modified; regenerate neither the shipped manifest nor historical
 receipts to hide them. Source identity covers the descriptor, `Source`,
 `Resources`, and any supplied `Config` or `Content` files, excluding the manifest

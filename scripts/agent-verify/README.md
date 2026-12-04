@@ -49,7 +49,7 @@ Each metric sample is either `{available:true,value:<finite number>}` or `{avail
 
 `source-version.json` contains `{schema_version:1, plugin_version, files:[{path,sha256}]}`. Hash the supplied descriptor and source bytes, with forward-slash relative paths. The manifest excludes itself to avoid a circular digest. Include every shipped input in the source scope above; use the repository's LF text policy. The receipt records the SHA-256 of the manifest bytes, its `plugin_version`, and the independently checked `pristine`/`modified` state plus changed paths.
 
-The runtime reads the deployed manifest at execution; do not bake a future plugin release into C++. WP2 owns the initial manifest alongside its source. At delivery, release metadata updates its version and recomputes any changed source hashes. Preserve historical acceptance receipts with the manifest they actually used. A later metadata-only release adjustment does not rewrite earlier native evidence.
+The runtime reads the deployed manifest at execution; do not bake a future plugin release into C++. `AgentVerify` versions independently of `agent-unreal` skill releases (`AgentVerify.uplugin` `VersionName` matches `source-version.json` `plugin_version`), so `source-version.json` only updates its version and recomputes hashes when `AgentVerify` sources, descriptor or schemas actually change. Preserve historical acceptance receipts with the manifest they actually used. A later metadata-only release adjustment does not rewrite earlier native evidence.
 
 ## Trace, measurements and eligibility
 
