@@ -24,11 +24,14 @@ export function fileIdentity(file) {
   try { let n; while ((n = readSync(fd, buffer)) > 0) { sha.update(buffer.subarray(0, n)); bytes += n; } } finally { closeSync(fd); }
   return { bytes, sha256: sha.digest('hex') };
 }
-export function inventory(root, prefix = '') {
+export function inventory(root, prefix = '', filter = null) {
+  if (typeof prefix === 'function') { filter = prefix; prefix = ''; }
   return readdirSync(join(root, prefix), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1).flatMap(entry => {
-    const path = logical(prefix ? `${prefix}/${entry.name}` : entry.name), full = safe(join(root, path), root);
+    const raw = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (filter && !filter(raw, entry)) return [];
+    const path = logical(raw), full = safe(join(root, path), root);
     if (entry.isSymbolicLink()) throw Error('Archive symlink refused');
-    if (entry.isDirectory()) return inventory(root, path);
+    if (entry.isDirectory()) return inventory(root, path, filter);
     if (!entry.isFile()) throw Error('Archive non-file refused');
     return [{ path, ...fileIdentity(full) }];
   });
