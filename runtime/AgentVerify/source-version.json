@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "plugin_version": "0.38.3",
+  "plugin_version": "1.0.0",
   "files": [
     {
       "path": "AgentVerify.uplugin",
-      "sha256": "7e4537e7002bef12fb64e9dec63c652573089d91858c4ade687fe76db61e4fd3"
+      "sha256": "39b496c358bad371f2f223335d19a8500f719fec2b5cfa266a6ce1d00eac6fdb"
     },
     {
       "path": "Resources/document-v1.schema.json",

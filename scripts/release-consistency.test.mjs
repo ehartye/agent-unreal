@@ -24,9 +24,11 @@ test('plugin.json and marketplace.json carry the same version', () => {
   assert.equal(market.plugins[0].version, plugin.version);
 });
 
-test('bundled AgentVerify source identifies this release and every supplied source byte', () => {
+test('bundled AgentVerify source identifies its own version and every supplied source byte', () => {
   const manifest = json('runtime/AgentVerify/source-version.json');
-  assert.equal(manifest.plugin_version, json('.claude-plugin/plugin.json').version);
+  const uplugin = json('runtime/AgentVerify/AgentVerify.uplugin');
+  assert.match(uplugin.VersionName, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.plugin_version, uplugin.VersionName);
   const checked = validateSourceManifest(manifest);
   assert.equal(checked.valid, true, JSON.stringify(checked.issues));
   assert.ok(!manifest.files.some((file) => file.path.toLowerCase() === 'source-version.json'), 'manifest cannot hash itself');
