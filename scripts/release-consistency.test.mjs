@@ -44,6 +44,17 @@ test('bundled AgentVerify source identifies its own version and every supplied s
   }
 });
 
+test('lint-skills workflow triggers on runtime/** changes', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/lint-skills.yml'), 'utf8');
+  const prBlock = workflow.match(/^  pull_request:\r?\n([\s\S]*?)(?=^  [a-z_]+:|^[^\s#]|$(?![\r\n]))/m);
+  assert.ok(prBlock, 'lint-skills.yml must define on.pull_request');
+  assert.match(prBlock[1], /^\s*-\s*['"]?runtime\/\*\*['"]?\s*$/m, "on.pull_request.paths must include 'runtime/**'");
+  const pushBlock = workflow.match(/^  push:\r?\n([\s\S]*?)(?=^  [a-z_]+:|^[^\s#]|$(?![\r\n]))/m);
+  if (pushBlock && /^\s*paths:\s*$/m.test(pushBlock[1])) {
+    assert.match(pushBlock[1], /^\s*-\s*['"]?runtime\/\*\*['"]?\s*$/m, "on.push.paths must include 'runtime/**'");
+  }
+});
+
 test('the README status line names the current plugin version', () => {
   const { version } = json('.claude-plugin/plugin.json');
   assert.match(readme(), new RegExp(`^Early \\(${version.replace(/\./g, '\\.')}\\)\\.`, 'm'));

@@ -9,6 +9,7 @@ on:
       - '.claude-plugin/**'
       - 'AGENTS.md'
       - 'README.md'
+      - 'runtime/**'
       - 'scripts/**'
       - 'skills/**'
       - 'examples/**'

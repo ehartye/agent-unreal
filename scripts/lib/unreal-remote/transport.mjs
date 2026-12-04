@@ -13,21 +13,32 @@ const RUNTIME_DIRS = [
   'scripts/agent-verify',
 ];
 const RUNTIME_FILES = ['examples/unreal/automation_test/automation_report.mjs'];
-const includeRuntimeMember = rel =>
+const EXCLUDED_RUNTIME_DIRS = new Set([
+  'scripts/lib/unreal-run/schemas',
+]);
+const EXCLUDED_RUNTIME_FILES = new Set([
+  'scripts/lib/unreal-remote/client.mjs',
+  'scripts/lib/unreal-remote/transport.mjs',
+  'scripts/lib/unreal-remote/bootstrap.mjs',
+  'scripts/agent-verify/validate.mjs',
+  'scripts/lib/unreal-run/verify-receipt.mjs',
+  'scripts/lib/unreal-run/native-acceptance.mjs',
+]);
+const includeRuntimeEntry = (rel) =>
   !rel.endsWith('.test.mjs') &&
   !rel.endsWith('/README.md') &&
   rel !== 'README.md' &&
-  !/(?:^|\/)fixtures\//.test(rel) &&
-  rel !== 'scripts/lib/unreal-run/native-acceptance.mjs';
+  !/(?:^|\/)fixtures(?:\/|$)/.test(rel) &&
+  !EXCLUDED_RUNTIME_DIRS.has(rel) &&
+  !EXCLUDED_RUNTIME_FILES.has(rel);
 
-export function runtimePackage(directory) {
+export function runtimePackage(directory, sourceRoot = root) {
   const members = [
     ...RUNTIME_DIRS.flatMap(sub =>
-      inventory(join(root, sub))
-        .map(m => ({ path: `${sub}/${m.path}`, source: join(root, sub, m.path) }))
-        .filter(m => includeRuntimeMember(m.path)),
+      inventory(join(sourceRoot, sub), (rel) => includeRuntimeEntry(`${sub}/${rel}`))
+        .map(m => ({ path: `${sub}/${m.path}`, source: join(sourceRoot, sub, m.path) })),
     ),
-    ...RUNTIME_FILES.map(path => ({ path, source: join(root, path) })),
+    ...RUNTIME_FILES.map(path => ({ path, source: join(sourceRoot, path) })),
   ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const file = join(directory, 'runtime.uar'); pack(file, members); return { file, identity: fileIdentity(file) };
 }
