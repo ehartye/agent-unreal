@@ -1,0 +1,164 @@
+{
+  "schema": "agent-unreal-fab-toolset-probe@1",
+  "date": "2026-12-13",
+  "engine": {
+    "pinned": "5.8.4 (CL 58902052)",
+    "buildVersion": "5.8.3 (CL 58210709, CompatibleChangelist 55116800)",
+    "editorExeProductVersion": "++UE5+Release-5.8-CL-58902052",
+    "reportedByEditor": "5.8.4-58210709+++UE5+Release-5.8",
+    "distribution": "installed Launcher binary engine"
+  },
+  "fab": {
+    "version": "0.0.23",
+    "enabledByDefault": true
+  },
+  "route": "python-toolset-registry",
+  "routeDetail": "unreal.ToolsetRegistry.execute_tool from fab_driver.py, polled from a Slate post-tick callback in the editor",
+  "launch": [
+    "<engine>\\Engine\\Binaries\\Win64\\UnrealEditor.exe",
+    "<project>\\FabProbe.uproject",
+    "-ExecCmds=py <repo>/examples/unreal/fab_toolset/fab_driver.py",
+    "-abslog=<logs>\\fab-probe-editor.log",
+    "-RenderOffScreen",
+    "-unattended",
+    "-nosplash",
+    "-nosound",
+    "-nopause",
+    "-notraceserver"
+  ],
+  "project": {
+    "location": "<tmp>\\fab-probe-<random>",
+    "uprojectPlugins": [
+      {
+        "Name": "PythonScriptPlugin",
+        "Enabled": true
+      },
+      {
+        "Name": "EditorScriptingUtilities",
+        "Enabled": true
+      },
+      {
+        "Name": "ToolsetRegistry",
+        "Enabled": true
+      },
+      {
+        "Name": "Fab",
+        "Enabled": true
+      }
+    ],
+    "modules": 0
+  },
+  "embeddedPython": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "registryAvailable": true,
+  "toolset": {
+    "name": "FabToolset.FabToolset",
+    "registered": true,
+    "version": "1.0",
+    "toolNamesAtRuntime": [
+      "FabToolset.FabToolset.SearchFabListings",
+      "FabToolset.FabToolset.SearchFabSellers",
+      "FabToolset.FabToolset.GetFabListingDetails",
+      "FabToolset.FabToolset.SearchFabMyLibrary",
+      "FabToolset.FabToolset.InstallFabListing",
+      "FabToolset.FabToolset.FabSignIn"
+    ],
+    "resolveToSixTools": true,
+    "schemaSource": "unreal.ToolsetRegistry.get_all_toolset_json_schemas()"
+  },
+  "allowlist": [
+    "SearchFabListings"
+  ],
+  "planDigest": "2c116e66aab19a3b2dcf5b7f6354b9ca975625b63ab083c0702feb221131892d",
+  "calls": [
+    {
+      "step": 0,
+      "tool": "SearchFabListings",
+      "arguments": {
+        "keywords": "rock",
+        "count": 3
+      },
+      "cursorFromStep": null,
+      "executed": true,
+      "executedArgsValid": true,
+      "complete": true,
+      "error": null,
+      "problem": null,
+      "state": "ok",
+      "success": true,
+      "timedOut": false,
+      "seconds": 0.5,
+      "page": {
+        "resultCount": 3,
+        "listingIds": [
+          "66f241e5-43fa-47c0-a475-07b2d1391f7e",
+          "5fc66c1c-7dfd-4e4c-ae11-882c25c1d9e4",
+          "a5e49f13-3459-4551-9a3d-695b9292fff8"
+        ],
+        "hasNextCursor": true,
+        "listingTypes": {
+          "3d-model": 3
+        }
+      }
+    },
+    {
+      "step": 1,
+      "tool": "SearchFabListings",
+      "arguments": {
+        "keywords": "rock",
+        "count": 3,
+        "cursor": {
+          "present": true,
+          "length": 4
+        }
+      },
+      "cursorFromStep": 0,
+      "executed": true,
+      "executedArgsValid": true,
+      "complete": true,
+      "error": null,
+      "problem": null,
+      "state": "ok",
+      "success": true,
+      "timedOut": false,
+      "seconds": 0.4,
+      "page": {
+        "resultCount": 3,
+        "listingIds": [
+          "9eee408a-3efe-4494-9f5c-988b0a16c9e9",
+          "181fafb5-46e5-41bf-af3b-d4a5ad768682",
+          "e1b8eb07-d90b-4f0c-bb98-7c8a9302cf62"
+        ],
+        "hasNextCursor": true,
+        "listingTypes": {
+          "3d-model": 3
+        }
+      }
+    }
+  ],
+  "cursorChain": [
+    {
+      "step": 1,
+      "from": 0,
+      "sourceHadCursor": true,
+      "sent": true,
+      "matches": true
+    }
+  ],
+  "pages": {
+    "page1ResultCount": 3,
+    "page2ResultCount": 3,
+    "sharedListingIds": 0
+  },
+  "ac2": {
+    "pass": true,
+    "reasons": []
+  },
+  "cleanup": {
+    "editorExit": 0,
+    "editorSeconds": 20,
+    "timedOut": false,
+    "projectRemoved": true,
+    "kept": false,
+    "leftoverProcesses": 0
+  }
+}
