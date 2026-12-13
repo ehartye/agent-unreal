@@ -4,13 +4,13 @@
 // makeRecord, so every record is decoded and classified the way the driver would. No engine has answered them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRecord } from './fab-driver-checks.mjs';
 import { pythonError, pythonOk } from './fab-driver-fixtures.mjs';
 import {
-  ENTRY_FIELDS, LEDGER_FILE_NAME, LEDGER_SCHEMA, LedgerError, buildEntry, defaultLedgerPath, emptyLedger, landedPathProblem, parseLedger,
+  ENTRY_FIELDS, LEDGER_FILE_NAME, LEDGER_SCHEMA, LedgerError, buildEntry, defaultLedgerPath, emptyLedger, isTimestamp, landedPathProblem, parseLedger,
   readLedger, recordInstall, serializeLedger, upsertEntry,
 } from './fab-ledger.mjs';
 
@@ -207,11 +207,11 @@ test('merge: installs applied out of order give the same entry; a re-record with
   assert.equal(e.lastInstalledAt, T3);
   assert.equal(e.installState, 'already-in-progress'); // the newer install's facts
   assert.equal(e.kind, 'content'); // already-in-progress has no kind and started nothing new (FTJ:912-924): the earlier kind stands
-  assert.equal(e.sources.kind, 'InstallFabListing');
+  assert.equal(e.sources.kind.tool, 'InstallFabListing');
   assert.equal(e.fabUrl, FAB_URL); // listing facts the newer record lacks keep the older value and source
-  assert.equal(e.sources.fabUrl, 'GetFabListingDetails');
+  assert.equal(e.sources.fabUrl.tool, 'GetFabListingDetails');
   assert.equal(e.title, 'Details title'); // the newer install's display title never displaces a catalogue title
-  assert.equal(e.sources.title, 'GetFabListingDetails');
+  assert.equal(e.sources.title.tool, 'GetFabListingDetails');
   assert.equal(e.aiTrainingForbidden, true);
   assert.equal(e.readbackState, 'landed');
   assert.deepEqual(e.landedPaths, ['/Game/Fab/Synthetic/A']);
@@ -228,7 +228,7 @@ test('merge across installs ranks listing sources: a later library or search rec
   assert.equal(e.licenses.source, 'GetFabListingDetails'); // free and price survive for a licence audit
   assert.equal(e.title, 'Details title');
   assert.equal(e.sellerId, SELLER_ID); // details has none: the library fills it
-  assert.equal(e.sources.sellerId, 'SearchFabMyLibrary');
+  assert.equal(e.sources.sellerId.tool, 'SearchFabMyLibrary');
   assert.equal(e.lastInstalledAt, T2);
   const newerDetails = buildEntry({ installRecord: installRecord({ finishedAt: T3 }), records: [detailsRecord({ title: 'Renamed title', aiTrainingForbidden: false })] });
   const [r] = upsertEntry(kept.ledger, newerDetails).ledger.entries;
@@ -306,7 +306,7 @@ test('NoAI flags: true and false are kept as sent by GetFabListingDetails; absen
   const yes = buildEntry({ installRecord: installRecord(), records: [detailsRecord({ aiTrainingForbidden: true, aiGenerated: true })] });
   assert.equal(yes.aiTrainingForbidden, true);
   assert.equal(yes.aiGenerated, true);
-  assert.equal(yes.sources.aiTrainingForbidden, 'GetFabListingDetails');
+  assert.equal(yes.sources.aiTrainingForbidden.tool, 'GetFabListingDetails');
   const no = buildEntry({ installRecord: installRecord(), records: [detailsRecord({ aiTrainingForbidden: false, aiGenerated: false })] });
   assert.equal(no.aiTrainingForbidden, false);
   assert.equal(no.aiGenerated, false);
@@ -328,7 +328,7 @@ test('licences: offered licences (details, then search) in licenses; the library
   const all = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord()] });
   assert.deepEqual(all.licenses, { source: 'GetFabListingDetails', value: [{ name: 'Personal', licenseId: 'lic-personal', free: false, price: { amount: 9.99, currency: 'USD' } }] });
   assert.deepEqual(all.entitledLicenses, { source: 'SearchFabMyLibrary', value: ['personal', 'professional'] });
-  assert.deepEqual([all.sources.licenses, all.sources.entitledLicenses], ['GetFabListingDetails', 'SearchFabMyLibrary']);
+  assert.deepEqual([all.sources.licenses.tool, all.sources.entitledLicenses.tool], ['GetFabListingDetails', 'SearchFabMyLibrary']);
   // Details omits licenses when there are none (FTJ:234-237): search's offer is next, never the library's entitlement.
   const noDetails = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord({ licenses: undefined })] });
   assert.deepEqual(noDetails.licenses, { source: 'SearchFabListings', value: [{ name: 'Personal', licenseId: 'lic-personal' }, { name: 'Professional', licenseId: 'lic-pro' }] });
@@ -360,22 +360,22 @@ test('field precedence: GetFabListingDetails > SearchFabMyLibrary > SearchFabLis
   const e = buildEntry({ installRecord: installRecord(), records: [searchRecord(), other, libraryRecord(), detailsRecord()] });
   assert.equal(e.title, 'Details title');
   assert.equal(e.seller, 'Details Seller');
-  assert.equal(e.sources.title, 'GetFabListingDetails');
+  assert.equal(e.sources.title.tool, 'GetFabListingDetails');
   // Details never carries sellerId: the library's is used.
   assert.equal(e.sellerId, SELLER_ID);
-  assert.equal(e.sources.sellerId, 'SearchFabMyLibrary');
+  assert.equal(e.sources.sellerId.tool, 'SearchFabMyLibrary');
   const lib = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord()] });
   assert.equal(lib.title, 'Library title');
-  assert.equal(lib.sources.title, 'SearchFabMyLibrary');
+  assert.equal(lib.sources.title.tool, 'SearchFabMyLibrary');
   const search = buildEntry({ installRecord: installRecord(), records: [searchRecord()] });
   assert.equal(search.title, 'Search title');
-  assert.equal(search.sources.title, 'SearchFabListings');
+  assert.equal(search.sources.title.tool, 'SearchFabListings');
   // Only the install result: its display title is the last resort, sourced as such.
   const bare = buildEntry({ installRecord: installRecord(), records: [other] });
   assert.equal(bare.title, 'Synthetic install title');
-  assert.equal(bare.sources.title, 'InstallFabListing');
-  assert.equal(bare.sources.engineVersion, 'InstallFabListing');
-  assert.equal(bare.sources.distributionMethod, 'InstallFabListing');
+  assert.equal(bare.sources.title.tool, 'InstallFabListing');
+  assert.equal(bare.sources.engineVersion.tool, 'InstallFabListing');
+  assert.equal(bare.sources.distributionMethod.tool, 'InstallFabListing');
 });
 
 test('absent names exactly the fields no tool reported, sorted', () => {
@@ -448,9 +448,22 @@ test('malformed ledgers are refused with a reason and left byte-identical; no te
     ['absent out of step', withEntry((e) => { e.absent = []; e.sellerId = null; delete e.sources.sellerId; }), /absent/],
     ['sources out of step', withEntry((e) => { delete e.sources.fabUrl; }), /sources\.fabUrl/],
     ['absolute landed path', withEntry((e) => { e.landedPaths = ['D:/Proj/Content/Fab/A']; }), /absolute/],
-    ['library slugs as offered licences', withEntry((e) => { e.licenses = { source: 'SearchFabMyLibrary', value: ['personal'] }; e.sources.licenses = 'SearchFabMyLibrary'; }), /licenses\.source/],
-    ['entitlement from details', withEntry((e) => { e.entitledLicenses = { source: 'GetFabListingDetails', value: ['personal'] }; e.sources.entitledLicenses = 'GetFabListingDetails'; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /entitledLicenses\.source/],
-    ['entitlement not slugs', withEntry((e) => { e.entitledLicenses = { source: 'SearchFabMyLibrary', value: [{ name: 'x' }] }; e.sources.entitledLicenses = 'SearchFabMyLibrary'; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /slug strings/],
+    ['library slugs as offered licences', withEntry((e) => { e.licenses = { source: 'SearchFabMyLibrary', value: ['personal'] }; e.sources.licenses = { tool: 'SearchFabMyLibrary', at: T1 }; }), /licenses\.source/],
+    ['entitlement from details', withEntry((e) => { e.entitledLicenses = { source: 'GetFabListingDetails', value: ['personal'] }; e.sources.entitledLicenses = { tool: 'GetFabListingDetails', at: T1 }; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /entitledLicenses\.source/],
+    ['entitlement not slugs', withEntry((e) => { e.entitledLicenses = { source: 'SearchFabMyLibrary', value: [{ name: 'x' }] }; e.sources.entitledLicenses = { tool: 'SearchFabMyLibrary', at: T1 }; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /slug strings/],
+    // sources.<field> is { tool, at }: the bare tool name, a tool the field may not come from, an at outside the installs merged.
+    ['source as a bare tool name', withEntry((e) => { e.sources.title = 'GetFabListingDetails'; }), /sources\.title is not \{ tool, at \}/],
+    ['source with an extra key', withEntry((e) => { e.sources.title.rank = 0; }), /sources\.title is not \{ tool, at \}/],
+    ['NoAI flag from a search', withEntry((e) => { e.sources.aiTrainingForbidden.tool = 'SearchFabListings'; }), /sources\.aiTrainingForbidden\.tool/],
+    ['install fact from details', withEntry((e) => { e.sources.kind.tool = 'GetFabListingDetails'; }), /sources\.kind\.tool/],
+    ['source at after the last install', withEntry((e) => { e.sources.title.at = T2; }), /sources\.title\.at is outside/],
+    ['source at not a date', withEntry((e) => { e.sources.title.at = 'soon'; }), /sources\.title\.at/],
+    ['licence tool differs from its source', withEntry((e) => { e.sources.licenses.tool = 'SearchFabListings'; }), /sources\.licenses\.tool differs/],
+    ['a day February does not have', withEntry((e) => { e.firstInstalledAt = '2026-02-30T00:00:00Z'; }), /firstInstalledAt/],
+    // Numbers JavaScript cannot hold exactly: a rewrite would silently turn them into null or round them.
+    ['number beyond a double', Buffer.from(serializeLedger(good).replace('"amount": 9.99', '"amount": 1e400')), /cannot be kept exactly/],
+    ['integer beyond 2^53', Buffer.from(serializeLedger(good).replace('"amount": 9.99', '"amount": 12345678901234567890')), /12345678901234567890 cannot be kept exactly/],
+    ['decimal beyond a double', Buffer.from(serializeLedger(good).replace('"amount": 9.99', '"amount": 9.990000000000000000001')), /cannot be kept exactly/],
     ['installState ok', withEntry((e) => { e.installState = 'ok'; }), /installState/],
     ['duplicate key', withEntry((e, l) => { l.entries.push(structuredClone(e)); }), /duplicate/],
   ];
@@ -512,4 +525,220 @@ test('survives regeneration: a ledger at a caller-given path outside a project t
 test('the ledger schema constant is the one the file carries', () => {
   assert.equal(JSON.parse(serializeLedger(emptyLedger())).schema, LEDGER_SCHEMA);
   assert.equal(serializeLedger(emptyLedger()), '{\n  "schema": "agent-unreal-fab-ledger@1",\n  "entries": []\n}\n');
+});
+
+// ---------- merge is a function of the set of installs (commutative, associative, idempotent)
+
+const mergeTwo = (a, b) => upsertEntry({ schema: LEDGER_SCHEMA, entries: [a] }, b).ledger.entries[0];
+const permutations = (list) => (list.length <= 1 ? [list] : list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((p) => [x, ...p])));
+/** Every binary grouping of an ordered list, as the merged entry each gives: ((a+b)+c), (a+(b+c)), ... */
+const groupings = (list) => {
+  if (list.length === 1) return [list[0]];
+  const out = [];
+  for (let i = 1; i < list.length; i += 1) {
+    for (const left of groupings(list.slice(0, i))) for (const right of groupings(list.slice(i))) out.push(mergeTwo(left, right));
+  }
+  return out;
+};
+const entryText = (e) => serializeLedger({ schema: LEDGER_SCHEMA, entries: [e] });
+
+test('merge: the A/B/C case (A t1 details NoAI true, B t3 no details, C t2 details NoAI false) gives C\'s facts in all 6 orders', () => {
+  const A = buildEntry({ installRecord: installRecord({ finishedAt: T1 }), records: [detailsRecord({ aiTrainingForbidden: true, title: 'Title A' })] });
+  const B = buildEntry({ installRecord: installRecord({ finishedAt: T3 }) });
+  const C = buildEntry({ installRecord: installRecord({ finishedAt: T2 }), records: [detailsRecord({ aiTrainingForbidden: false, title: 'Title C' })] });
+  const texts = new Set(permutations([A, B, C]).map((order) => serializeLedger(order.reduce((l, e) => upsertEntry(l, e).ledger, emptyLedger()))));
+  assert.equal(texts.size, 1);
+  const [e] = parseLedger([...texts][0]).entries;
+  // Same rank (details) for both: the later install's details (C, t2) win; B's install title never displaces a details title.
+  assert.deepEqual([e.aiTrainingForbidden, e.title, e.sources.title, e.sources.aiTrainingForbidden], [false, 'Title C', { tool: 'GetFabListingDetails', at: T2 }, { tool: 'GetFabListingDetails', at: T2 }]);
+  assert.deepEqual([e.firstInstalledAt, e.lastInstalledAt], [T1, T3]);
+});
+
+test('merge: 5 installs with conflicting facts at different times and ranks give one byte-identical entry in all 120 orders and all 14 groupings of each', () => {
+  const T2b = '2026-01-03T03:04:05.006+00:00'; // the instant T2, written another way
+  const T4 = '2026-01-05T03:04:05.006Z';
+  const installs = [
+    // details at t1: NoAI true, a priced licence
+    buildEntry({ installRecord: installRecord({ finishedAt: T1 }), records: [detailsRecord({ title: 'A title', aiTrainingForbidden: true })], readback: readback(['/Game/Fab/A/SM_A']) }),
+    // already running at t3: no kind, the install's display title only, nothing-landed
+    buildEntry({ installRecord: installRecord({ finishedAt: T3, running: true }), readback: readback([], 'nothing-landed') }),
+    // details at t2: NoAI false, no licences, a new title
+    buildEntry({ installRecord: installRecord({ finishedAt: T2 }), records: [detailsRecord({ title: 'C title', aiTrainingForbidden: false, licenses: undefined })] }),
+    // details at the same instant t2 written +00:00, a different title: ties on rank and instant are settled by text
+    buildEntry({ installRecord: installRecord({ finishedAt: T2b }), records: [detailsRecord({ title: 'D title', aiGenerated: true })], readback: readback(['/Game/Fab/D/SM_D']) }),
+    // search and library at t4: later but lower-ranked, so they fill only what details never sent (sellerId, entitledLicenses)
+    buildEntry({ installRecord: installRecord({ finishedAt: T4 }), records: [searchRecord({ title: 'Search later' }), libraryRecord({ licenses: ['professional'] })], readback: readback([], 'not-inventoried') }),
+  ];
+  const texts = new Set();
+  let count = 0;
+  for (const order of permutations(installs)) {
+    for (const merged of groupings(order)) { texts.add(entryText(merged)); count += 1; }
+    // And applied one by one into a ledger, as recordInstall does.
+    texts.add(entryText(order.reduce((l, e) => upsertEntry(l, e).ledger, emptyLedger()).entries[0]));
+  }
+  assert.equal(count, 120 * 14);
+  assert.equal(texts.size, 1, 'every order and grouping gives the same bytes');
+  const [e] = parseLedger([...texts][0]).entries;
+  // T2 and T2b are one instant: '...Z' sorts after '...+00:00' as text, so the T2 install's details win the tie.
+  assert.equal(e.title, 'C title');
+  assert.equal(e.aiTrainingForbidden, false);
+  assert.deepEqual(e.sources.aiTrainingForbidden, { tool: 'GetFabListingDetails', at: T2 });
+  assert.equal(e.aiGenerated, false, 'the T2 details sent aiGenerated false and win the tie over T2b');
+  // C's details sent no licences: D's (the same instant) are the latest details that did; search at t4 never displaces them.
+  assert.deepEqual(e.sources.licenses, { tool: 'GetFabListingDetails', at: T2b });
+  assert.equal(e.licenses.source, 'GetFabListingDetails');
+  assert.equal(e.sellerId, SELLER_ID);
+  assert.deepEqual(e.sources.sellerId, { tool: 'SearchFabMyLibrary', at: T4 });
+  assert.deepEqual(e.entitledLicenses, { source: 'SearchFabMyLibrary', value: ['professional'] });
+  assert.deepEqual([e.kind, e.sources.kind], ['content', { tool: 'InstallFabListing', at: T4 }]);
+  assert.deepEqual([e.firstInstalledAt, e.lastInstalledAt, e.installState], [T1, T4, 'install-started']);
+  assert.deepEqual([e.readbackState, e.landedPaths], ['landed', ['/Game/Fab/A/SM_A', '/Game/Fab/D/SM_D']]);
+  // Idempotent: merging any install again, or the merged entry with itself, changes nothing.
+  for (const i of installs) assert.equal(entryText(mergeTwo(e, i)), entryText(e));
+  assert.equal(entryText(mergeTwo(e, e)), entryText(e));
+});
+
+test('merge: one instant written Z and +00:00 gives the same bytes in either order', () => {
+  const a = buildEntry({ installRecord: installRecord({ finishedAt: '2026-01-02T03:04:05.006Z' }) });
+  const b = buildEntry({ installRecord: installRecord({ finishedAt: '2026-01-02T03:04:05.006+00:00' }) });
+  assert.equal(entryText(mergeTwo(a, b)), entryText(mergeTwo(b, a)));
+});
+
+test('NoAI flags come only from GetFabListingDetails: a search or library item carrying them is not taken', () => {
+  const search = buildEntry({ installRecord: installRecord(), records: [searchRecord({ aiTrainingForbidden: false, aiGenerated: false })] });
+  assert.deepEqual([search.aiTrainingForbidden, search.aiGenerated], [null, null]);
+  const library = buildEntry({ installRecord: installRecord(), records: [libraryRecord({ aiTrainingForbidden: true })] });
+  assert.equal(library.aiTrainingForbidden, null);
+  assert.ok(library.absent.includes('aiTrainingForbidden'));
+});
+
+test('timestamps name real calendar dates and times', () => {
+  for (const ok of [T1, '2028-02-29T00:00:00Z', '2026-12-31T23:59:59.999999999+14:00', '2026-01-01T00:00:00-05:30']) assert.ok(isTimestamp(ok), ok);
+  for (const bad of ['2026-02-30T00:00:00Z', '2027-02-29T00:00:00Z', '2026-04-31T00:00:00Z', '2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z',
+    '2026-01-01T24:00:00Z', '2026-01-01T23:60:00Z', '2026-01-01T23:59:60Z', '2026-01-01T00:00:00+24:00', '2026-01-01T00:00:00', '2026-01-02']) {
+    assert.ok(!isTimestamp(bad), bad);
+  }
+  assert.throws(() => buildEntry({ installRecord: { ...installRecord(), finishedAt: '2026-02-30T00:00:00Z' } }), refusal('LEDGER_INPUT'));
+});
+
+test('numbers: a licence value JavaScript cannot hold exactly is refused on input; exact spellings of ordinary numbers are kept', (t) => {
+  // From a run file, 1e400 has already become Infinity and a 20-digit integer has been rounded: refused, never stored changed.
+  for (const amount of [Infinity, 12345678901234567890]) {
+    const details = detailsRecord();
+    details.result.licenses = [{ name: 'P', licenseId: 'p', free: false, price: { amount } }];
+    assert.throws(() => buildEntry({ installRecord: installRecord(), records: [details] }),
+      (e) => refusal('LEDGER_INPUT')(e) && /cannot keep exactly/.test(e.reason), String(amount));
+  }
+  // A ledger spelling a number another exact way (1.50, 2e3, -0) parses: the value is the same, so a rewrite changes no value.
+  const dir = tempDir(t);
+  const ledgerPath = join(dir, LEDGER_FILE_NAME);
+  recordInstall({ ledgerPath, installRecord: installRecord(), records: [detailsRecord()] });
+  writeFileSync(ledgerPath, readFileSync(ledgerPath, 'utf8').replace('"amount": 9.99', '"amount": 9.990'));
+  assert.equal(readLedger(ledgerPath).ledger.entries[0].licenses.value[0].price.amount, 9.99);
+  for (const spelled of ['2e3', '-0', '1.50', '12345e-2', '9007199254740991']) {
+    assert.doesNotThrow(() => parseLedger(readFileSync(ledgerPath, 'utf8').replace('"amount": 9.990', `"amount": ${spelled}`)), spelled);
+  }
+  // One digit past what a double keeps is refused, so a rewrite never rounds it.
+  for (const spelled of ['9007199254740993', '123456789012345678e-2']) {
+    assert.throws(() => parseLedger(readFileSync(ledgerPath, 'utf8').replace('"amount": 9.990', `"amount": ${spelled}`)), refusal('LEDGER_MALFORMED'), spelled);
+  }
+});
+
+// ---------- the file system: write failures, links
+
+test('a ledger write the system refuses (read-only file) is LEDGER_WRITE: the file is unchanged and no temp file is left', (t) => {
+  const dir = tempDir(t);
+  const ledgerPath = join(dir, LEDGER_FILE_NAME);
+  recordInstall({ ledgerPath, installRecord: installRecord() });
+  const bytes = readFileSync(ledgerPath);
+  chmodSync(ledgerPath, 0o444);
+  try {
+  // Whether a rename may replace a read-only file is the platform's rule: Windows refuses (EPERM), POSIX asks only the directory.
+  // Probe it on a file of our own, then assert the outcome that rule gives; both outcomes are checked, neither is skipped.
+  const probe = join(dir, 'probe.json');
+  writeFileSync(probe, 'x');
+  chmodSync(probe, 0o444);
+  writeFileSync(join(dir, 'probe.new'), 'y');
+  let renameRefused = false;
+  try { renameSync(join(dir, 'probe.new'), probe); } catch { renameRefused = true; }
+  chmodSync(probe, 0o644);
+  rmSync(probe, { force: true });
+  rmSync(join(dir, 'probe.new'), { force: true });
+  t.diagnostic(`rename over a read-only file refused on ${process.platform}: ${renameRefused}`);
+  let error = null;
+  let out = null;
+  try { out = recordInstall({ ledgerPath, installRecord: installRecord({ finishedAt: T2 }) }); } catch (e) { error = e; }
+  if (renameRefused) {
+    assert.ok(refusal('LEDGER_WRITE')(error), `expected LEDGER_WRITE, got ${error?.message}`);
+    assert.match(error.reason, /left as it was: E[A-Z]+ \(rename\)/);
+    assert.ok(!error.message.includes(dir), 'no absolute path in the reason');
+    assert.deepEqual(readFileSync(ledgerPath), bytes);
+  } else {
+    assert.equal(error, null);
+    assert.equal(out.action, 'updated');
+    assert.equal(readLedger(ledgerPath).ledger.entries[0].lastInstalledAt, T2);
+  }
+  assert.deepEqual(strayTemps(dir), []);
+  } finally { chmodSync(ledgerPath, 0o644); }
+});
+
+test('a ledger path that is a symbolic link is written through: the link stays a link and its target is updated', (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, 'outside'));
+  mkdirSync(join(dir, 'work'));
+  const target = join(dir, 'outside', LEDGER_FILE_NAME);
+  recordInstall({ ledgerPath: target, installRecord: installRecord() });
+  // A linked folder: a junction on Windows (no privilege needed), a directory symlink elsewhere.
+  const linkedDir = join(dir, 'work', 'linked');
+  symlinkSync(join(dir, 'outside'), linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const viaDir = recordInstall({ ledgerPath: join(linkedDir, LEDGER_FILE_NAME), installRecord: installRecord({ finishedAt: T2 }) });
+  assert.equal(viaDir.action, 'updated');
+  assert.equal(readLedger(target).ledger.entries[0].lastInstalledAt, T2);
+  assert.ok(lstatSync(linkedDir).isSymbolicLink(), 'the folder link stays');
+  // A file symlink: needs Developer Mode or a privilege on Windows. Where the system refuses to make one, that refusal (EPERM) is
+  // asserted instead and the folder link above is the write-through proof.
+  const link = join(dir, 'work', 'FabLedger-link.json');
+  let made = true;
+  try { symlinkSync(target, link, 'file'); } catch (e) { made = false; assert.equal(e.code, 'EPERM', e.message); }
+  t.diagnostic(`file symlink created: ${made}`);
+  if (made) {
+    const out = recordInstall({ ledgerPath: link, installRecord: installRecord({ finishedAt: T3 }) });
+    assert.equal(out.action, 'updated');
+    assert.equal(out.path, link);
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link was replaced by a regular file');
+    assert.equal(readLedger(target).ledger.entries[0].lastInstalledAt, T3);
+    assert.deepEqual(strayTemps(join(dir, 'work')), []);
+    // A link whose target is gone is refused, not replaced by a new file.
+    rmSync(target);
+    assert.throws(() => recordInstall({ ledgerPath: link, installRecord: installRecord() }), (e) => refusal('LEDGER_PATH')(e) && /link to nothing/.test(e.reason));
+    assert.ok(lstatSync(link).isSymbolicLink());
+  }
+  assert.deepEqual(strayTemps(join(dir, 'outside')), []);
+});
+
+test('a ledger in a folder the system will not write to is LEDGER_WRITE where the platform enforces it (POSIX), and updated where it does not', (t) => {
+  const dir = tempDir(t);
+  const folder = join(dir, 'locked');
+  mkdirSync(folder);
+  const ledgerPath = join(folder, LEDGER_FILE_NAME);
+  recordInstall({ ledgerPath, installRecord: installRecord() });
+  const bytes = readFileSync(ledgerPath);
+  chmodSync(folder, 0o555);
+  try {
+    // A read-only folder stops a new file on POSIX (not for root); Windows ignores the mode on folders. Probe it, assert either way.
+    let createRefused = false;
+    try { writeFileSync(join(folder, 'probe.tmp'), 'x', { flag: 'wx' }); rmSync(join(folder, 'probe.tmp')); } catch { createRefused = true; }
+    t.diagnostic(`new file in a 0o555 folder refused on ${process.platform}: ${createRefused}`);
+    let error = null;
+    try { recordInstall({ ledgerPath, installRecord: installRecord({ finishedAt: T2 }) }); } catch (e) { error = e; }
+    if (createRefused) {
+      assert.ok(refusal('LEDGER_WRITE')(error), `expected LEDGER_WRITE, got ${error?.message}`);
+      assert.match(error.reason, /left as it was: E[A-Z]+ \(open\)/);
+      assert.deepEqual(readFileSync(ledgerPath), bytes);
+    } else {
+      assert.equal(error, null);
+      assert.equal(readLedger(ledgerPath).ledger.entries[0].lastInstalledAt, T2);
+    }
+    assert.deepEqual(strayTemps(folder), []);
+  } finally { chmodSync(folder, 0o755); }
 });

@@ -240,7 +240,9 @@ const ledgerFacts = (text, output) => {
     aiTrainingForbidden: e?.aiTrainingForbidden ?? null, aiGenerated: e?.aiGenerated ?? null,
     licensesSource: e?.licenses?.source ?? null, entitledLicenses: e ? e.entitledLicenses : null,
     fabUrlKeptExactly: e ? e.fabUrl === values.GetFabListingDetails.fabUrl : null,
-    sources: e?.sources ?? null, absent: e?.absent ?? null,
+    // Each source's tool, and whether its at is the install's own finishedAt (the receipt keeps no timestamps).
+    sources: e?.sources ? Object.fromEntries(Object.entries(e.sources).map(([k, v]) => [k, { tool: v.tool, atLastInstall: v.at === e.lastInstalledAt }])) : null,
+    absent: e?.absent ?? null,
   };
 };
 
@@ -259,7 +261,7 @@ const receipt = scrub({
   entryPoint: 'examples/unreal/fab_toolset/fab_readback.mjs',
   engine: {
     buildVersion: `${buildVersion.MajorVersion}.${buildVersion.MinorVersion}.${buildVersion.PatchVersion} (CL ${buildVersion.Changelist})`,
-    buildVersionNote: 'Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist is the same, so it is one build',
+    buildVersionNote: 'Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist matches, from which we infer it is one build (an inference, not checked against the binaries)',
     reportedBySetupEditor: setupReport?.engineVersion ?? null, reportedByReadbackEditor: editorReport?.engineVersion ?? null,
     distribution: 'installed Launcher binary engine',
   },

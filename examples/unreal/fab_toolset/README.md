@@ -237,13 +237,20 @@ pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node exam
 - [general] It refuses (exit 2, nothing launched or written) under the rules the driver applies to `--report` and `--logs`:
   `--out`, `--ledger` and `--logs` may not be the `.uproject` or any `.uproject` file, or lie inside the project's
   `Content`, `Config`, `Source` or `Plugins` folder; device, UNC and alternate-data-stream forms are refused; containment is
-  judged on where the path really goes. `--out` replaces only an earlier output of `fab_readback.mjs`, and `--out` and
-  `--ledger` may not be the same file.
+  judged on where the path really goes. `--out` replaces only an earlier output of `fab_readback.mjs`; `--out` may not be
+  the `--ledger` or the `--before` file; the nearest existing folder above `--out` and `--logs` must be a folder,
+  not a file. A flag given an empty value (`--ledger ""`, `--out ""`, `--before ""`, `--engine ""`, `--logs ""`) is
+  refused, never read as absent; `--ledger` with no value at all still means `<ProjectDir>/FabLedger.json`.
+- [general] A `--before` file must hold a snapshot: `null`, `false` or anything else is refused (exit 2), never read as
+  "no snapshot", and so is a snapshot whose `takenAt` is later than now (it cannot be from before the install).
+- [general] Write order: `--out` is staged first (its folder made, a temp file created beside it), then the ledger is
+  written, then the output replaces `--out` through a rename. An `--out` the system refuses therefore leaves the ledger
+  as it was.
 - [general] Exit codes, the first row that applies:
 
   | exit | when |
   | --- | --- |
-  | 2 | A usage error or a refused output or ledger (nothing on stdout); or the ledger write failed after the read-back (the output is printed with `ledger.action: "refused"`). |
+  | 2 | A usage error or a refused output or ledger (nothing on stdout); or the ledger could not be read or written after the read-back, such as a read-only file on Windows or a full disk (the file is left as it was, and the output is printed with `ledger.action: "refused"` and the error); or any other failure, such as an `--out` the system refused or an unexpected error (an `agent-unreal-fab-readback-error@1` object is printed: `{ schema, error: { code, message }, output }`, where `output` is what would have been printed, or `null`). Never a bare crash. |
   | 1 | `nothing-landed` or `not-inventoried`; or a `landed` read-back the ledger did not record (`not-recorded`, such as an `incomplete` install call). |
   | 3 | `landed` with content under `/Game`, `--no-editor` not given, and the editor facts were not read (`factsRead: false`: the editor did not start, timed out, wrote no report, refused the request or raised). The record and the ledger entry are still written: the landed paths come from the snapshots, not the editor. Read back again to get the facts. |
   | 0 | `landed` and, with `--ledger`, the install is in the ledger; the editor facts were read, or `--no-editor` was given, or nothing landed under `/Game` (a plugin). |
@@ -264,7 +271,9 @@ pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node exam
 ```
 
 With `--ledger` the output is `{ schema: "agent-unreal-fab-readback-run@1", readback: <record>, ledger: { action, path,
-entry | reason | error } }`, where `path` shows the project folder as `<project>`.
+entry | reason | error } }`, where `path` shows the project folder as `<project>`. `action` is `created`, `updated`,
+`unchanged`, `not-recorded` (with `reason`) or `refused` (with `error`, a `LedgerError` message such as
+`LEDGER_WRITE: FabLedger.json could not be written and is left as it was: EPERM (rename)`).
 
 | state | means |
 | --- | --- |
@@ -282,8 +291,36 @@ entry | reason | error } }`, where `path` shows the project folder as `<project>
 - [general] A `.uplugin` directly in `Plugins/` is listed by its file, never as the bare folder: Fab never installs there,
   and the engine then searches no deeper, so no other project plugin loads
   (`Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1177-1210`).
+- [documented] Only `Plugins/Marketplace/<Name>/<Name>.uplugin` (or the engine's `Engine/Plugins/Marketplace/<Name>/...`)
+  is a Fab plugin install: the plugin workflow moves the folder holding the `.uplugin` to `Marketplace/<its name>`
+  (`Engine/Plugins/Fab/Source/Fab/Private/Workflows/PluginInstallWorkflow.cpp:186-216`). Any other plugin that changed
+  (`Plugins/Own`, a deeper `Plugins/Marketplace/A/B`) is listed with category `other` and a problem, never landed.
+- [documented] Folder names compare with ASCII case folding, as the engine compares package paths: `FName` is
+  case-insensitive (`Engine/Source/Runtime/Core/Public/UObject/NameTypes.h:629`), lower-casing with `TChar::ToLower`,
+  which changes ASCII letters only (`Engine/Source/Runtime/Core/Public/Misc/Char.h:85-91`). So files in an existing
+  `Content/Fab/rock_pile` are the landing of a `Rock Pile` install, and an existing `Content/fab` is the Fab root. Paths
+  are reported with their case on disk.
+- [documented] File extensions match in any case. `.uasset` and `.umap` as package files; `.uplugin` as Fab's plugin
+  workflow finds it (`Workflows/PluginInstallWorkflow.cpp:171-177` compares with `FString ==`, which ignores case), so
+  such a plugin lands. The engine's own plugin search matches `.uplugin` exactly
+  (`Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1159-1162`), so a landed `Fp.UPLUGIN` gets a problem saying
+  the editor will not find it.
+- [documented] A generic import whose title is `Materials`, `Megascans` or `MetaHuman` lands in that shared Fab folder
+  (the folder is named after the title alone, `Workflows/GenericImportWorkflow.cpp:221-224`): with or without a before
+  snapshot it is `landed`, with a problem that another install's files there cannot be told apart.
+- [general] A file with no package name (`Content/X/.uasset`, `Content/X/..uasset`) is left out of every snapshot and
+  counted in its `skipped` list, so a stray file never makes the driver's snapshot unusable. A changed file whose landed
+  path the ledger would refuse (a plugin folder named `*.uplugin`, a control character) is never attributed, with a
+  problem, so a landed read-back always fits the ledger.
+- [general] A before snapshot taken after the after snapshot is flagged as a problem in the record (the CLI refuses
+  such a `--before` up front).
 - [general] `factsRead` is `true` only when `fab_readback.py` wrote a report that was neither refused nor ended by an
-  exception; otherwise `factsNotReadReason` says why (`--no-editor`, the editor did not start, nothing landed under `/Game`).
+  exception, and that described at least one of the landed packages it was asked about: a mesh or material whose facts
+  were read, or another class counted from the registry (each asset in the report says `described`). A report that
+  described none (every package missing from the registry, both describers failed to load, every load returned
+  nothing) is `factsRead: false`, and the CLI exits 3. A partial description stays `true` and names the undescribed
+  packages in a problem. Otherwise `factsNotReadReason` says why (`--no-editor`, the editor did not start, nothing
+  landed under `/Game`).
 - [general] A landed file whose name is no loadable package (`Content/A/My.Mesh.uasset`, keyed `/Game/A/My.Mesh`: `.` is
   not allowed in a package name) stays in `landedPaths` with a problem, and is not sent to the editor. `fab_readback.py`
   skips any such name on its own (listed in its report's `skipped`) and describes the rest.
@@ -296,7 +333,7 @@ Paths under `Engine/Plugins/Fab/Source/Fab/Private/` of a UE 5.8 install (Fab 0.
 
 | install | root | category | source |
 | --- | --- | --- | --- |
-| `glb`, `fbx`, `converted-files`, `gltf` | `/Game/Fab/<SanitizeFolderName(title)>` | `fab-generic` | `Workflows/GenericImportWorkflow.cpp:221-224`, `Utilities/AssetUtils.cpp:16-27`; the title is the result's (`FabToolset.cpp:1279`) |
+| `glb`, `fbx`, `converted-files`, `gltf` | `/Game/Fab/<SanitizeFolderName(title)>` | `fab-generic` | `Workflows/GenericImportWorkflow.cpp:221-224`, `Utilities/AssetUtils.cpp:16-27`; the title is the result's (`FabToolset.cpp:1279`), cleaned by `FabToolsetJson.cpp:476-517` and trimmed with the C runtime's `iswspace` set (U+180E is trimmed, U+FEFF is not) |
 | `gltf` (Megascans zip) | `/Game/Fab/Megascans/<SubType>/<Name>_<Id>/<Tier>` | `fab-megascans` | `Workflows/QuixelImportWorkflow.cpp:325` |
 | `gltf` (Megascans shared materials) | `/Game/Fab/Materials` | `fab-materials` | `Workflows/QuixelImportWorkflow.cpp:143-150`, `:224` |
 | `metahuman` | `/Game/Fab/MetaHuman` | `fab-metahuman` | `Workflows/MetaHumanImportWorkflow.cpp:60` |
@@ -321,13 +358,16 @@ from. `fab-ledger.mjs` owns the format.
 - [general] Format (`agent-unreal-fab-ledger@1`): `{ "schema", "entries": [ ... ] }`, UTF-8 without a byte order mark, LF,
   2-space JSON, one trailing newline, keys in a fixed order, entries sorted by `(listingId, assetFormat)` on UTF-16 code
   units. Identical input gives a byte-identical file; an `unchanged` result writes nothing. CRLF line ends are accepted on
-  read (a git checkout may produce them); a byte order mark is refused. No absolute path is stored.
+  read (a git checkout may produce them); a byte order mark is refused. No absolute path is stored. A number JavaScript
+  cannot hold exactly (`1e400`, a 20-digit integer, a decimal with more digits than a double keeps) is refused as
+  malformed, and a licence value carrying one is refused on input: a rewrite never changes a number silently.
 - [general] Key: `(listingId, assetFormat)`. A repeat install updates its entry, never duplicates it; another format of the
   same listing is its own entry.
 - [general] Entry fields: `listingId`, `assetFormat`, `fabUrl`, `title`, `seller`, `sellerId`, `listingType`, `licenses`,
   `entitledLicenses`, `aiTrainingForbidden`, `aiGenerated`, `engineVersion`, `distributionMethod`, `kind`,
   `firstInstalledAt`, `lastInstalledAt`, `installState`, `readbackState`, `landedPaths`, `absent`, `sources`
-  (`{ field: <tool> }`).
+  (`{ <field>: { tool, at } }` for every known fact: the tool whose record supplied the value, and `at`, the
+  `finishedAt` of the install it was recorded with). Timestamps name real calendar dates (`2026-02-30` is refused).
 - [general] Two licence fields, because the tools report two different things under the name `licenses`:
   - `licenses` is what the listing offers: `{ source, value }` from `GetFabListingDetails` (each licence with `free` and,
     signed in, its price) or else `SearchFabListings` (name and id).
@@ -338,19 +378,28 @@ from. `fab-ledger.mjs` owns the format.
   A licence audit should prefer `entitledLicenses` when it is present: an offered licence is not one you bought.
 - [general] Absent means absent: a field no tool reported is `null` and named in `absent`. `aiTrainingForbidden: null` is
   "not reported", never "false". `fabUrl` is kept exactly as returned, never built or normalised.
-- [general] Merge: the newer install (later `lastInstalledAt`) gives `installState`, `lastInstalledAt`, and
-  `engineVersion`, `distributionMethod`, `kind` where it has them; `firstInstalledAt` is the earliest. Each listing fact comes
-  from the highest-ranked source either entry has (details, then library, then search, then the install's display title),
-  so a later search never displaces details; `entitledLicenses` is the newer entry's, or the older one's when the newer has
-  none.
+- [general] Merge: the merged entry depends only on the set of installs recorded, never on the order or grouping in which
+  they arrive (commutative, associative, idempotent; the tests try every order and grouping of five conflicting
+  installs). Each fact, listing facts and the install's `engineVersion`, `distributionMethod` and `kind` alike, is the
+  known value that ranks highest by its `sources` entry: the more authoritative tool first (details, then library, then
+  search, then the install's display title), then the later `at`, then the value's JSON text. So a later search never
+  displaces details, later details do, and a fact no later install reported is kept with its own `at`.
+  `lastInstalledAt` and `installState` are the latest install's; `firstInstalledAt` is the earliest. The same instant
+  written two ways (`Z`, `+00:00`) is ordered by its text, so every order still gives the same bytes.
 - [general] Read-back merge: `landedPaths` is the union of every path any recorded read-back attributed to the key, and
   `readbackState` is the strongest state any of them reached (`landed`, then `nothing-landed`, then `not-inventoried`).
   So a later read-back that found nothing (the import may still be running, or the before snapshot was retaken) never
   clears landed paths, and the result does not depend on the order read-backs arrive in. `landedPaths` is provenance, not
   an inventory of what is on disk now; the latest read-back's own state is in the output's `readback.state`.
 - [general] Refusals leave the file byte-identical: text that is not JSON, a byte order mark, another schema, unknown or
-  missing keys, a duplicate key, an absolute or escaping landed path. A folder is refused as a ledger path. There is no
-  lock: two processes recording into one ledger at once can lose an update.
+  missing keys, a duplicate key, an absolute or escaping landed path, a `sources` entry that is not `{ tool, at }` with a
+  tool its field may come from and an `at` between `firstInstalledAt` and `lastInstalledAt`, an impossible date, an
+  inexact number. A folder, and a symbolic link to nothing, are refused as a ledger path. A read or write the system
+  refuses (a read-only file on Windows, a full disk) is a `LedgerError` (`LEDGER_READ`, `LEDGER_WRITE`) naming the
+  system error code, with the file as it was and no temp file left. There is no lock: two processes recording into one
+  ledger at once can lose an update.
+- [general] A ledger path that is a symbolic link (or lies under a linked folder) is written through: the temp file goes
+  beside the link's target and replaces it, so the link stays a link.
 - [general] An entry is written only for an install record that handed a download to the editor (`install-started`,
   `already-in-progress`). For any other state (`choose-file`, an engine error, `incomplete`) the output says
   `not-recorded` with the reason, the file is not touched and the exit code is 1, even when the read-back found files. A
@@ -370,7 +419,8 @@ Which tool supplies which field (paths under `Engine/Plugins/Fab/Source/Fab/Priv
 | `engineVersion`, `kind` | - | - | - | result (`:886-889`, `:896-897`) or arguments |
 
 - [documented] The NoAI flags come only from `GetFabListingDetails`
-  (`Engine/Plugins/Fab/Source/Fab/Private/FabToolsetJson.cpp:1076-1077`). Put a details call for the same listing in the
+  (`Engine/Plugins/Fab/Source/Fab/Private/FabToolsetJson.cpp:1076-1077`); a search or library item that carries such a
+  key is not taken. Put a details call for the same listing in the
   install run (as in the example above); `--ledger` passes every record of the run to the ledger. Without it the flags stay
   `null`. Likewise `entitledLicenses` needs a `SearchFabMyLibrary` call whose results include the listing.
 - [general] For the licence audit, reuse the parser instead of reading the JSON by hand: `parseLedger(text)` (pure) or
@@ -412,8 +462,10 @@ The committed receipt came from this command with `--logs <dir>` added, to keep 
 editor logs (not committed). The first run exited 1: a Slate tick re-entered while the setup script duplicated assets and
 started the work twice, so the cube was not recorded as created. The setup script now ignores a re-entered tick. The
 receipt was regenerated in one run after the read-back gained `factsRead`, the ledger gained `entitledLicenses` and the
-read-back merge rule changed. The receipt's `engine.buildVersion` (from `Engine/Build/Build.version`) names a patch one
-lower than both editors report, with the same changelist: it is one build (`engine.buildVersionNote`).
+read-back merge rule changed, and once more after `sources` gained `at` (the receipt shows each source's tool and whether
+its `at` is the install's own time, never a timestamp). The receipt's `engine.buildVersion` (from
+`Engine/Build/Build.version`) names a patch one lower than both editors report, with the same changelist; we infer that it
+is one build from the matching changelist, without checking the binaries (`engine.buildVersionNote`).
 
 - [tested] Read-back in a separate editor session: state `landed`, exit 0, `factsRead: true`, the three packages as
   `landedPaths` under the expected `/Game/Fab/ReadbackRehearsal`, classes `StaticMesh`, `Material` and

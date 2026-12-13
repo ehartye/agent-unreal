@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { makeRecord } from './fab-driver-checks.mjs';
@@ -15,8 +15,8 @@ import { IDS, installChooseFile, listingDetailWithProvenance, pythonError, pytho
 import { buildStampedPlan } from './fab-driver-plan.mjs';
 import { ENTRY_FIELDS, LEDGER_FILE_NAME, landedPathProblem, parseLedger } from './fab-ledger.mjs';
 import {
-  READBACK_RUN_SCHEMA, READBACK_SCHEMA, REHEARSAL_LABEL, REHEARSAL_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, classifyRoot, diffSnapshots, expectedRoots,
-  landedContent, landedPath, redactPaths, rehearsalFacts, sanitizeDisplayTitle, sanitizeFolderName, snapshotProject,
+  ENGINE_WHITESPACE, READBACK_RUN_SCHEMA, READBACK_SCHEMA, REHEARSAL_LABEL, REHEARSAL_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, classifyRoot, diffSnapshots,
+  expectedRoots, landedContent, landedPath, redactPaths, rehearsalFacts, sanitizeDisplayTitle, sanitizeFolderName, snapshotProblems, snapshotProject, underRoot,
 } from './fab-readback-checks.mjs';
 
 const CLI = join(import.meta.dirname, 'fab_readback.mjs');
@@ -346,7 +346,8 @@ test('editor facts fill classes, meshes and materials and carry their problems',
   put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
   const after = snapshotProject({ projectDir: p.dir });
   const r = buildReadback({ installRecord: GLB(), before, after,
-    editorFacts: { classes: { StaticMesh: 1 }, meshes: [{ asset: `${CRATE}/SM_Crate.SM_Crate` }], materials: [], problems: ['one thing'] } });
+    editorFacts: { assets: [{ package: `${CRATE}/SM_Crate`, asset: 'SM_Crate', class: 'StaticMesh', described: true }], classes: { StaticMesh: 1 },
+      meshes: [{ asset: `${CRATE}/SM_Crate.SM_Crate` }], materials: [], problems: ['one thing'] } });
   assert.deepEqual([r.classes, r.meshes.length, r.materials, r.problems.at(-1)], [{ StaticMesh: 1 }, 1, [], 'editor: one thing']);
   assert.deepEqual([r.factsRead, r.factsNotReadReason], [true, null]);
   // A refused report carries no facts; one that raised an exception is not a complete read; none at all says why.
@@ -581,7 +582,7 @@ test('end to end: install run -> files land -> read-back --ledger records fabUrl
   const detail = listingDetailWithProvenance();
   assert.ok(text.includes(JSON.stringify(detail.fabUrl)), 'fabUrl byte-exact in the file');
   assert.equal(entry.fabUrl, detail.fabUrl);
-  assert.deepEqual([entry.aiTrainingForbidden, entry.aiGenerated, entry.sources.aiTrainingForbidden], [true, false, 'GetFabListingDetails']);
+  assert.deepEqual([entry.aiTrainingForbidden, entry.aiGenerated, entry.sources.aiTrainingForbidden], [true, false, { tool: 'GetFabListingDetails', at: FINISHED_AT }]);
   assert.deepEqual([entry.seller, entry.licenses.source, entry.licenses.value], ['Synthetic Seller', 'GetFabListingDetails', detail.licenses]);
   assert.deepEqual([entry.listingId, entry.assetFormat, entry.kind, entry.installState], [IDS.listing, 'glb', 'content', 'install-started']);
   assert.deepEqual([entry.firstInstalledAt, entry.lastInstalledAt], [FINISHED_AT, FINISHED_AT]);
@@ -746,7 +747,7 @@ test('the committed rehearsal receipt: engine sample content read back as landed
   const rb = r.landed.readback;
   assert.deepEqual([r.landed.exitCode, rb.state, rb.completionSignal, rb.snapshots.before.files, rb.landedPaths.length], [0, 'landed', 'none', 0, 3]);
   assert.deepEqual([rb.factsRead, rb.factsNotReadReason], [true, null]);
-  assert.match(r.engine.buildVersionNote, /changelist is the same/);
+  assert.match(r.engine.buildVersionNote, /changelist matches, from which we infer it is one build/);
   assert.deepEqual(rb.classes, { StaticMesh: 1, Material: 1, MaterialInstanceConstant: 1 });
   assert.equal(rb.problems.count, 0);
   assert.deepEqual([r.landed.editorReport.nativeReadBackLoaded, r.landed.editorReport.assetProbeLoaded, r.landed.editorReport.missing], [true, true, 0]);
@@ -760,7 +761,9 @@ test('the committed rehearsal receipt: engine sample content read back as landed
   // The ledger: created with the details record's facts, then unchanged and byte-identical on a repeat.
   const lg = r.landed.ledger;
   assert.deepEqual([lg.action, lg.entries, lg.readbackState, lg.landedPaths, lg.aiTrainingForbidden, lg.fabUrlKeptExactly, lg.sources.aiTrainingForbidden],
-    ['created', 1, 'landed', rb.landedPaths, true, true, 'GetFabListingDetails']);
+    ['created', 1, 'landed', rb.landedPaths, true, true, { tool: 'GetFabListingDetails', atLastInstall: true }]);
+  // Every source is { tool, atLastInstall }: one install, so each fact was recorded with it.
+  for (const [field, src] of Object.entries(lg.sources)) assert.deepEqual(Object.keys(src), ['tool', 'atLastInstall'], field);
   assert.deepEqual(lg.fields, ENTRY_FIELDS, 'the entry as the current ledger code writes it');
   assert.deepEqual([lg.licensesSource, lg.entitledLicenses, lg.absent.includes('entitledLicenses')], ['GetFabListingDetails', null, true], 'no library record in the run');
   assert.deepEqual([r.repeat.exitCode, r.repeat.ledgerAction, r.repeat.ledgerByteIdentical], [0, 'unchanged', true]);
@@ -834,6 +837,7 @@ class EditorAssetLibrary:
     @staticmethod
     def load_asset(path):
         loaded.append(path)
+        if cfg.get("loadNone"): return None
         spec = next((s for s in cfg["assets"] if s["package"] + "." + s["asset"] == path), None)
         return make(spec) if spec else None
 class SystemLibrary:
@@ -872,13 +876,13 @@ const PYTHON = ['python3', 'python'].find((cmd) => {
 }) ?? null;
 const NO_PYTHON = 'neither python3 nor python on the PATH runs Python 3: the fab_readback.py rules were not exercised';
 
-function runAdapter(request, { assets = [], env = {} } = {}) {
+function runAdapter(request, { assets = [], env = {}, loadNone = false } = {}) {
   if (!PYTHON) return null;
   const dir = mkdtempSync(join(tmpdir(), 'fab-readback-adapter-'));
   try {
     const requestPath = join(dir, 'request.json');
     if (request !== undefined) writeFileSync(requestPath, typeof request === 'string' ? request : JSON.stringify(request));
-    const cfg = { script: ADAPTER, project: dir, assets, env: { FAB_READBACK_REQUEST: requestPath, FAB_READBACK_REPORT: join(dir, 'out', 'report.json'), ...env } };
+    const cfg = { script: ADAPTER, project: dir, assets, loadNone, env: { FAB_READBACK_REQUEST: requestPath, FAB_READBACK_REPORT: join(dir, 'out', 'report.json'), ...env } };
     const result = spawnSync(PYTHON, ['-I', '-B', '-c', ADAPTER_HARNESS, JSON.stringify(cfg)], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PROBE_REPORT: join(dir, 'probe-report.json') } });
     assert.equal(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout.trim().split('\n').at(-1));
@@ -957,4 +961,264 @@ test('adapter: a name that is no /Game package is skipped on its own, never scan
   assert.deepEqual([mixed.report.skipped, mixed.report.packages, mixed.report.classes, mixed.loaded], [bad, [`${CRATE}/SM_Crate`], { StaticMesh: 1 }, [`${CRATE}/SM_Crate.SM_Crate`]]);
   assert.deepEqual(mixed.scanned, [[[CRATE], true]], 'only the good name\'s folder is scanned');
   assert.equal(mixed.report.meshes.length, 1);
+});
+
+// ---------- case folding, shared folders, plugins, stray files, snapshot order (challenger m2 regressions)
+
+const PACK = () => install({ listingId: IDS.listing, assetFormat: 'unreal-engine', distributionMethod: 'asset_pack' });
+const PLUGIN = () => install({ listingId: IDS.listing, assetFormat: 'unreal-engine', distributionMethod: 'code_plugin' }, { kind: 'plugin' });
+
+test('folder names compare with ASCII case folding, as the engine compares package paths; paths keep their case on disk', (t) => {
+  // Unreal imports to /Game/Fab/Rock_Pile; on a case-insensitive file system the files go into an existing Content/Fab/rock_pile.
+  const p = project(t);
+  put(p.dir, 'Content/Fab/rock_pile/Old.uasset');
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/Fab/rock_pile/SM_Rock.uasset');
+  const after = snapshotProject({ projectDir: p.dir });
+  const rock = install({ listingId: IDS.listing, assetFormat: 'glb' }, { title: 'Rock Pile' });
+  const withBefore = buildReadback({ installRecord: rock, before, after });
+  assert.deepEqual([withBefore.state, withBefore.landedPaths], ['landed', ['/Game/Fab/rock_pile/SM_Rock']]);
+  assert.ok(!withBefore.problems.some((x) => /another install's folder/.test(x)), withBefore.problems.join('\n'));
+  const without = buildReadback({ installRecord: rock, after });
+  assert.deepEqual([without.state, without.landedPaths], ['landed', ['/Game/Fab/rock_pile/Old', '/Game/Fab/rock_pile/SM_Rock']]);
+  // A lower-case Content/fab is still the Fab root, for a generic import and against an asset pack.
+  const q = project(t, 'Lower');
+  put(q.dir, 'Content/fab/Other/Old.uasset');
+  const qBefore = snapshotProject({ projectDir: q.dir });
+  put(q.dir, 'Content/fab/Rock_Pile/SM_Rock.uasset');
+  const qAfter = snapshotProject({ projectDir: q.dir });
+  assert.deepEqual(buildReadback({ installRecord: rock, before: qBefore, after: qAfter }).landedPaths, ['/Game/fab/Rock_Pile/SM_Rock']);
+  assert.equal(buildReadback({ installRecord: PACK(), before: qBefore, after: qAfter }).state, 'nothing-landed', 'a /Game/fab generic import is no asset pack');
+  assert.deepEqual(classifyRoot('/Game/fab/MEGASCANS/3D/Rock_ab/High/SM'), { category: 'fab-megascans', root: '/Game/fab/MEGASCANS' });
+  assert.deepEqual(classifyRoot('Plugins/marketplace/Fp/Fp.uplugin'), { category: 'project-plugin', root: 'Plugins/marketplace/Fp' });
+  // ASCII only, as TChar::ToLower: a non-ASCII letter in another case is another folder.
+  assert.equal(underRoot('/Game/Fab/\u00e4/X', '/Game/Fab/\u00c4'), false);
+  assert.equal(underRoot('/Game/FAB/ROCK_PILE/X', '/Game/Fab/Rock_Pile'), true);
+});
+
+test('a generic import titled like a shared Fab folder (Materials, Megascans, MetaHuman) lands there, with or without a before snapshot', (t) => {
+  for (const title of ['Materials', 'Megascans', 'MetaHuman']) {
+    const p = project(t, `P${title}`);
+    const before = snapshotProject({ projectDir: p.dir });
+    put(p.dir, `Content/Fab/${title}/SM_X.uasset`);
+    const after = snapshotProject({ projectDir: p.dir });
+    const rec = install({ listingId: IDS.listing, assetFormat: 'glb' }, { title });
+    const withBefore = buildReadback({ installRecord: rec, before, after });
+    const without = buildReadback({ installRecord: rec, after });
+    assert.deepEqual([withBefore.state, without.state], ['landed', 'landed'], title);
+    assert.deepEqual(withBefore.landedPaths, without.landedPaths, title);
+    for (const r of [withBefore, without]) assert.ok(r.problems.some((x) => x.includes(`/Game/Fab/${title} is also a shared Fab folder`)), title);
+  }
+});
+
+test('the display title is trimmed with the engine\'s whitespace set (iswspace), not JavaScript\'s', () => {
+  assert.equal(sanitizeDisplayTitle('Rock\uFEFF', 'id'), 'Rock\uFEFF', 'U+FEFF is no whitespace to iswspace: kept');
+  assert.equal(sanitizeDisplayTitle('\u180ERock\u180E', 'id'), 'Rock', 'U+180E is whitespace to iswspace: trimmed');
+  assert.equal(sanitizeDisplayTitle('\u3000\u00a0Rock\u2009\u202f', 'id'), 'Rock');
+  assert.equal(sanitizeDisplayTitle('\uFEFF', 'id'), '\uFEFF');
+  assert.equal(sanitizeDisplayTitle('\u180E\u205f', 'id'), 'id', 'only engine whitespace: the listing id');
+  assert.ok(ENGINE_WHITESPACE.has(0x180e) && !ENGINE_WHITESPACE.has(0xfeff));
+});
+
+test('plugins: only Plugins/Marketplace/<Name>/<Name>.uplugin is a Fab install; any other plugin change is listed with a problem; extensions match in any case', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Plugins/Marketplace/Fp/Fp.UPLUGIN');
+  put(p.dir, 'Plugins/Own/Own.uplugin');
+  put(p.dir, 'Plugins/Marketplace/Vendor/Deep/Deep.uplugin');
+  const r = buildReadback({ installRecord: PLUGIN(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([r.state, r.landedPaths], ['landed', ['Plugins/Marketplace/Fp']]);
+  assert.ok(r.problems.some((x) => x.startsWith('Plugins/Marketplace/Vendor/Deep, Plugins/Own: a plugin outside Plugins/Marketplace/<Name>')), r.problems.join('\n'));
+  assert.ok(r.problems.some((x) => x.startsWith('Plugins/Marketplace/Fp/Fp.UPLUGIN: the extension is not lower-case .uplugin') && /will not find this plugin/.test(x)), r.problems.join('\n'));
+  assert.deepEqual(r.added, ['Plugins/Marketplace/Fp', 'Plugins/Marketplace/Vendor/Deep', 'Plugins/Own']);
+  // Upper-case package extensions are found too.
+  const q = project(t, 'Upper');
+  const qBefore = snapshotProject({ projectDir: q.dir });
+  put(q.dir, `Content/${CRATE.slice(6)}/SM_Crate.UASSET`);
+  put(q.dir, `Content/${CRATE.slice(6)}/L_Map.UMAP`);
+  const qAfter = snapshotProject({ projectDir: q.dir });
+  assert.deepEqual(Object.values(qAfter.files).map((f) => f.ext).sort(), ['uasset', 'umap']);
+  assert.deepEqual(buildReadback({ installRecord: GLB(), before: qBefore, after: qAfter }).landedPaths, [`${CRATE}/L_Map`, `${CRATE}/SM_Crate`]);
+});
+
+test('a file with no package name is left out of the snapshot (counted), so the driver\'s own snapshot always passes snapshotProblems', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Stray/.uasset');
+  put(p.dir, 'Content/.umap');
+  put(p.dir, `Content/${CRATE.slice(6)}/..uasset`);
+  put(p.dir, 'Content/Stray/Real.uasset');
+  const s = snapshotProject({ projectDir: p.dir });
+  assert.deepEqual(Object.keys(s.files), ['/Game/Stray/Real']);
+  assert.deepEqual(s.skipped, ['Content/.umap', `Content/${CRATE.slice(6)}/..uasset`, 'Content/Stray/.uasset']);
+  assert.deepEqual(snapshotProblems(s), []);
+  assert.ok(!Object.keys(s.files).some((k) => k.endsWith('/') || k.endsWith('/.')));
+  const r = buildReadback({ installRecord: GLB(), before: s, after: s });
+  assert.ok(r.problems.some((x) => /the after snapshot left out 3 file\(s\) under Content with no package name/.test(x)));
+  // A key no snapshot writes is still refused when read back from a file.
+  assert.match(snapshotProblems({ ...s, files: { '/Game/X/': { size: 1, mtimeMs: 1 } } }).join(), /not a package path/);
+});
+
+test('a landed path the ledger would refuse is never attributed: a plugin folder named *.uplugin, a control character', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Plugins/Marketplace/Foo.uplugin/Foo.uplugin');
+  const r = buildReadback({ installRecord: PLUGIN(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([r.state, r.landedPaths], ['nothing-landed', []]);
+  assert.ok(r.problems.some((x) => x.startsWith('"Plugins/Marketplace/Foo.uplugin": not a path the ledger can record')), r.problems.join('\n'));
+  const files = { [`${CRATE}/SM\nX`]: { size: 1, mtimeMs: 1, ext: 'uasset' } };
+  const ctl = buildReadback({ installRecord: GLB(), before: { ...before, files: {} }, after: { ...before, files } });
+  assert.equal(ctl.state, 'nothing-landed');
+  for (const path of [...r.landedPaths, ...ctl.landedPaths]) assert.equal(landedPathProblem(path), null);
+});
+
+test('a before snapshot taken after the after snapshot is flagged in the record', (t) => {
+  const p = project(t);
+  const future = { ...snapshotProject({ projectDir: p.dir }), takenAt: '2099-01-01T00:00:00.000Z' };
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const r = buildReadback({ installRecord: GLB(), before: future, after: snapshotProject({ projectDir: p.dir }) });
+  assert.ok(r.problems.some((x) => /before snapshot \(takenAt 2099-01-01T00:00:00.000Z\) was taken after the after snapshot/.test(x)), r.problems.join('\n'));
+});
+
+test('facts read: a report that described none of the landed packages is facts not read; a partial one names the gaps', () => {
+  const before = { schema: SNAPSHOT_SCHEMA, takenAt: '2026-01-01T00:00:00Z', scope: {}, files: {} };
+  const after = { ...before, files: { [`${CRATE}/SM_Crate`]: { size: 1, mtimeMs: 1, ext: 'uasset' }, [`${CRATE}/M_Crate`]: { size: 1, mtimeMs: 1, ext: 'uasset' } } };
+  const judge = (report) => buildReadback({ installRecord: GLB(), before, after, editorFacts: { classes: {}, meshes: [], materials: [], problems: [], ...report } });
+  for (const [label, report] of [
+    ['no assets at all (every package missing)', { assets: [] }],
+    ['listed but not described (describers failed, loads returned nothing)', { assets: [{ package: `${CRATE}/SM_Crate`, class: 'StaticMesh', described: false }] }],
+    ['an older report with no described flags', { assets: [{ package: `${CRATE}/SM_Crate`, class: 'StaticMesh' }] }],
+  ]) {
+    const r = judge(report);
+    assert.deepEqual([r.factsRead, r.factsNotReadReason], [false, 'the editor report described none of the 2 landed package(s) (not in the asset registry, not loaded, or no describer)'], label);
+  }
+  const partial = judge({ assets: [{ package: `${CRATE}/SM_Crate`, class: 'StaticMesh', described: true }, { package: `${CRATE}/M_Crate`, class: 'Material', described: false }] });
+  assert.deepEqual([partial.factsRead, partial.factsNotReadReason], [true, null]);
+  assert.ok(partial.problems.includes(`the editor did not describe 1 of 2 landed package(s) (not in the asset registry, not loaded, or no describer): ${CRATE}/M_Crate`));
+});
+
+test('adapter + record: what fab_readback.py reports when it describes nothing gives factsRead false; a trailing newline is no package', (t) => {
+  if (!PYTHON) return t.skip(NO_PYTHON);
+  const packages = [`${CRATE}/SM_Crate`, `${CRATE}/M_Crate`];
+  const before = { schema: SNAPSHOT_SCHEMA, takenAt: '2026-01-01T00:00:00Z', scope: {}, files: {} };
+  const after = { ...before, files: Object.fromEntries(packages.map((k) => [k, { size: 1, mtimeMs: 1, ext: 'uasset' }])) };
+  const judge = (report) => buildReadback({ installRecord: GLB(), before, after, editorFacts: report });
+  const assets = ASSETS.filter((a) => packages.includes(a.package));
+  const missing = runAdapter(request(packages), { assets: [] });
+  assert.equal(judge(missing.report).factsRead, false, 'every package missing from the registry');
+  const noDescribers = runAdapter(request(packages, { nativeReadBack: join(tmpdir(), 'fab-readback-no-native.py'), assetProbe: join(tmpdir(), 'fab-readback-no-probe.py') }), { assets });
+  assert.deepEqual(noDescribers.report.assets.map((a) => a.described), [false, false]);
+  assert.equal(judge(noDescribers.report).factsRead, false, 'both describers failed to load');
+  const loadNone = runAdapter(request(packages), { assets, loadNone: true });
+  assert.equal(judge(loadNone.report).factsRead, false, 'every load returned None');
+  const badNames = runAdapter(request(['/Game/../x', `${CRATE}/My.Mesh`]), { assets });
+  assert.equal(judge(badNames.report).factsRead, false, 'only names the editor cannot load');
+  const good = runAdapter(request(packages), { assets });
+  assert.deepEqual(good.report.assets.map((a) => [a.package, a.described]), [[`${CRATE}/SM_Crate`, true], [`${CRATE}/M_Crate`, true]]);
+  assert.deepEqual([judge(good.report).factsRead, judge(good.report).factsNotReadReason], [true, null]);
+  const newline = runAdapter(request([`${CRATE}/SM_Crate\n`]), { assets });
+  assert.deepEqual([newline.report.packages, newline.loaded], [[], []]);
+  assert.equal(landedContent({ landedPaths: [`${CRATE}/SM\nX`] }).length, 0);
+});
+
+// ---------- CLI: refusals and I/O failures (challenger m2 regressions)
+
+/** Whether this platform refuses a rename over a read-only file: Windows does (EPERM), POSIX asks only the directory. */
+function renameOverReadOnlyRefused(dir) {
+  const target = join(dir, 'probe-target.json');
+  const source = join(dir, 'probe-source.json');
+  writeFileSync(target, 'x');
+  writeFileSync(source, 'y');
+  chmodSync(target, 0o444);
+  let refused = false;
+  try { renameSync(source, target); } catch { refused = true; }
+  chmodSync(target, 0o644);
+  rmSync(target, { force: true });
+  rmSync(source, { force: true });
+  return refused;
+}
+
+test('CLI: a ledger the system will not write (read-only) is refused after the read-back: exit 2, the record on stdout, the file as it was', (t) => {
+  const p = project(t);
+  const ledger = join(p.root, LEDGER_FILE_NAME);
+  const runFile = writeJson(join(p.root, 'run.json'), driverRun(p));
+  assert.equal(cli('--project', p.uproject, '--install-record', runFile, '--no-editor', '--ledger', ledger).status, 1);
+  const bytes = readFileSync(ledger);
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'x', LATER);
+  const refused = renameOverReadOnlyRefused(p.root);
+  t.diagnostic(`rename over a read-only file refused on ${process.platform}: ${refused}`);
+  chmodSync(ledger, 0o444);
+  let r;
+  try { r = cli('--project', p.uproject, '--install-record', runFile, '--no-editor', '--ledger', ledger); } finally { chmodSync(ledger, 0o644); }
+  assert.ok(r.json, `stdout is JSON, never empty: ${r.stderr}`);
+  assert.deepEqual(readdirSync(p.root).filter((n) => n.endsWith('.tmp')), []);
+  noAbsolutePaths(r.json, p.root);
+  // The ledger line on stderr carries the redacted error too: no machine path.
+  const ledgerLine = r.stderr.split('\n').find((l) => l.startsWith('ledger: ')) ?? '';
+  assert.ok(ledgerLine && !ledgerLine.includes(p.root) && !/(?<![A-Za-z])[A-Za-z]:[\\/]/.test(ledgerLine), ledgerLine);
+  if (refused) {
+    assert.equal(r.status, 2, r.stderr);
+    assert.deepEqual([r.json.readback.state, r.json.ledger.action], ['landed', 'refused']);
+    assert.match(r.json.ledger.error, /^LEDGER_WRITE: FabLedger\.json could not be written and is left as it was: E[A-Z]+ \(rename\)$/);
+    assert.deepEqual(readFileSync(ledger), bytes);
+  } else {
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.ledger.action, 'updated');
+  }
+});
+
+test('CLI: an --out the system cannot make is refused before anything is written; empty values and a --before that is no snapshot exit 2', (t) => {
+  const p = project(t);
+  const ledger = join(p.root, LEDGER_FILE_NAME);
+  const runFile = writeJson(join(p.root, 'run.json'), driverRun(p));
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'x', LATER);
+  writeFileSync(join(p.root, 'afile'), 'x');
+  const blocked = cli('--project', p.uproject, '--install-record', runFile, '--no-editor', '--ledger', ledger, '--out', join(p.root, 'afile', 'sub', 'out.json'));
+  assert.equal(blocked.status, 2, blocked.stderr);
+  assert.match(blocked.stderr, /--out goes through .*afile, which is a file, not a folder/);
+  assert.equal(existsSync(ledger), false, 'the ledger is not written when --out is refused');
+  const logsBlocked = cli('--project', p.uproject, '--install-record', runFile, '--no-editor', '--logs', join(p.root, 'afile', 'logs'));
+  assert.equal(logsBlocked.status, 2, logsBlocked.stderr);
+  const nul = writeJson(join(p.root, 'null.json'), null);
+  const fls = writeJson(join(p.root, 'false.json'), false);
+  const future = writeJson(join(p.root, 'future.json'), { ...snapshotProject({ projectDir: p.dir }), takenAt: '2099-01-01T00:00:00.000Z' });
+  for (const [label, extra, pattern] of [
+    ['--before null', ['--before', nul], /not a snapshot: the snapshot is not a JSON object/],
+    ['--before false', ['--before', fls], /not a snapshot: the snapshot is not a JSON object/],
+    ['--before from the future', ['--before', future], /later than now/],
+    ['--before ""', ['--before', ''], /--before "" is empty/],
+    ['--out ""', ['--out', ''], /--out "" is empty/],
+    ['--logs ""', ['--logs', ''], /--logs "" is empty/],
+    ['--engine ""', ['--engine', ''], /--engine "" is empty/],
+    ['--ledger ""', ['--ledger', ''], /--ledger "" names no file/],
+  ]) {
+    const r = cli('--project', p.uproject, '--install-record', runFile, '--no-editor', ...extra);
+    assert.equal(r.status, 2, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, pattern, label);
+    assert.equal(r.stdout, '', label);
+  }
+  assert.equal(existsSync(ledger), false);
+  // --ledger with no value at all is still the project's default.
+  assert.equal(cli('--project', p.uproject, '--install-record', runFile, '--no-editor', '--ledger').status, 0);
+  assert.ok(existsSync(join(p.dir, LEDGER_FILE_NAME)));
+});
+
+test('CLI: --out may not be the --before file; a stray nameless file never makes the driver\'s before snapshot unusable', (t) => {
+  const p = project(t);
+  const snap = join(p.root, 'before.json');
+  assert.equal(cli('--project', p.uproject, '--snapshot-only', '--out', snap).status, 0);
+  const snapBytes = readFileSync(snap, 'utf8');
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'x', LATER);
+  const runFile = writeJson(join(p.root, 'run-single.json'), GLB());
+  const same = cli('--project', p.uproject, '--install-record', runFile, '--before', snap, '--no-editor', '--out', snap);
+  assert.equal(same.status, 2, same.stderr);
+  assert.match(same.stderr, /--out and --before are the same file/);
+  assert.equal(readFileSync(snap, 'utf8'), snapBytes);
+  // A Content/<X>/.uasset in the project when the driver snapshots it: left out, so the run's before is still a snapshot.
+  const q = project(t, 'Stray');
+  put(q.dir, 'Content/Stray/.uasset');
+  const run = writeJson(join(q.root, 'run.json'), driverRun(q));
+  put(q.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'x', LATER);
+  const r = cli('--project', q.uproject, '--install-record', run, '--no-editor', '--ledger');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([r.json.readback.state, r.json.ledger.action], ['landed', 'created']);
 });

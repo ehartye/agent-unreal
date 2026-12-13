@@ -5,12 +5,19 @@
 // File system only (snapshotProject reads directories and stats files); no Unreal, no network. fab_readback.mjs is the runner and
 // fab_readback.py the editor-side half that reads the classes and mesh and material facts.
 //
+// Folder and file names are compared with ASCII case folding, as the engine compares them: FName and so every package path is
+// case-insensitive but case-preserving (Engine/Source/Runtime/Core/Public/UObject/NameTypes.h:629), lower-casing with
+// TChar::ToLower (Engine/Source/Runtime/Core/Private/UObject/UnrealNames.cpp:1055, :1075), which converts ASCII letters only
+// (Engine/Source/Runtime/Core/Public/Misc/Char.h:85-91). So /Game/Fab/rock_pile and /Game/Fab/Rock_Pile are one folder, and a project
+// whose Content/fab folder exists in lower case still has its Fab root there. Paths are reported with their case on disk.
+//
 // Engine citations are paths under Engine/Plugins/Fab/Source/Fab/Private of a UE 5.8 install (Fab plugin 0.0.23) unless they start
 // with Engine/: GIW = Workflows/GenericImportWorkflow.cpp, QIW = Workflows/QuixelImportWorkflow.cpp, MHW =
 // Workflows/MetaHumanImportWorkflow.cpp, PIW = Workflows/PackImportWorkflow.cpp, PLW = Workflows/PluginInstallWorkflow.cpp, AU =
 // Utilities/AssetUtils.cpp, FT = FabToolset.cpp, FTJ = FabToolsetJson.cpp, FAI = FabAssetInstaller.cpp.
 import { lstatSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isTimestamp, landedPathProblem } from './fab-ledger.mjs';
 import { sanitize, scrub } from './receipt-sanitize.mjs';
 
 export const READBACK_SCHEMA = 'agent-unreal-fab-readback@1';
@@ -26,8 +33,8 @@ export const SOURCES = Object.freeze({
   materials: 'QIW:143-150 and QIW:224 (shared Megascans materials in /Game/Fab/Materials)',
   metahuman: 'MHW:60 (/Game/Fab/MetaHuman)',
   assetPack: 'PIW:36 (downloaded into the project) and PIW:294-301 (/Game/<first folder under Content>)',
-  projectPlugin: 'PLW:42 and PLW:186-216 (<Project>/Plugins/Marketplace/<.uplugin name>); FT:1284-1291 (the toolset installs to the project)',
-  enginePlugin: 'PLW:34-38 and PLW:68-85 (Engine/Plugins/Marketplace/<.uplugin name>, when an install targets the engine)',
+  projectPlugin: 'PLW:42 and PLW:186-216 (<Project>/Plugins/Marketplace/<.uplugin name>/<name>.uplugin); FT:1284-1291 (the toolset installs to the project)',
+  enginePlugin: 'PLW:34-38 and PLW:68-85 (Engine/Plugins/Marketplace/<.uplugin name>/<name>.uplugin, when an install targets the engine)',
 });
 
 /** The install states whose call may have handed a download to the editor; any other state started nothing (fab-driver-checks.mjs classify). */
@@ -35,6 +42,9 @@ export const STARTED_STATES = Object.freeze(['install-started', 'already-in-prog
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sorted = (list) => [...new Set(list)].sort();
+/** ASCII case folding, the engine's (see the header): only A-Z change. */
+export const foldCase = (text) => String(text).replace(/[A-Z]/g, (c) => c.toLowerCase());
+const isUplugin = (name) => /\.uplugin$/i.test(name);
 
 /**
  * The engine's import-folder sanitiser, FAssetUtils::SanitizeFolderName (AU:16-27): every character of
@@ -51,9 +61,23 @@ export function sanitizeFolderName(name) {
  * (FabToolsetJson.cpp:476-517, called at FT:1110): control and line-break characters become spaces, a run of spaces collapses to
  * one, at most 120 UTF-16 units (FabToolsetJson.cpp:24) without splitting a surrogate pair, trimmed; empty falls back to the listing
  * id. The result's title is already this; applying it again changes nothing.
+ * The trim is the engine's, not String.prototype.trim: FString::TrimStartAndEndInline (FabToolsetJson.cpp:512) drops characters
+ * while TChar::IsWhitespace holds (Engine/Source/Runtime/Core/Private/Containers/String.cpp.inl:948-980), which for a wide
+ * character is the C runtime's iswspace (Engine/Source/Runtime/Core/Public/Misc/Char.h:282-290). ENGINE_WHITESPACE is that set,
+ * measured from the Windows universal C runtime (ucrtbase iswspace, every UTF-16 unit): unlike JavaScript's trim it holds U+180E
+ * and not U+FEFF.
  */
 const MAX_DISPLAY_TITLE = 120;
 const isLinebreak = (c) => (c >= 0x0a && c <= 0x0d) || c === 0x85 || c === 0x2028 || c === 0x2029;
+export const ENGINE_WHITESPACE = Object.freeze(new Set([0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x180e,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]));
+const engineTrim = (text) => {
+  let start = 0;
+  let end = text.length;
+  while (start < end && ENGINE_WHITESPACE.has(text.charCodeAt(start))) start += 1;
+  while (end > start && ENGINE_WHITESPACE.has(text.charCodeAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+};
 export function sanitizeDisplayTitle(title, fallback) {
   // One loop over UTF-16 code units, as the engine's loop over TCHARs: each break ends the whole title, so a high surrogate at the
   // last slot stops it there and nothing after it is appended.
@@ -68,7 +92,7 @@ export function sanitizeDisplayTitle(title, fallback) {
     if (clean.length === MAX_DISPLAY_TITLE - 1 && code >= 0xd800 && code <= 0xdbff) break;
     clean += next;
   }
-  clean = clean.trim();
+  clean = engineTrim(clean);
   return clean === '' ? fallback : clean;
 }
 
@@ -112,11 +136,17 @@ function walk(dir, { visit, enter = () => true }, rel = '') {
 
 const stamp = (abs) => { const s = lstatSync(abs); return { size: s.size, mtimeMs: s.mtimeMs }; };
 
-/** The .uplugin files under `root` the way the engine finds them: a folder's first .uplugin ends the search there, and folders named Content are not searched (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1120-1170). */
+/**
+ * The .uplugin files under `root` the way the engine finds them: a folder's first .uplugin ends the search there, and folders named
+ * Content are not searched (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1120-1170). The extension matches in any case,
+ * as Fab's plugin workflow finds it (PLW:171-177 compares FString extensions with ==, which ignores case,
+ * Engine/Source/Runtime/Core/Public/Containers/UnrealString.h.inl:905-910), so such a plugin lands; the engine's own plugin search
+ * matches ".uplugin" exactly (PluginManager.cpp:1159-1162, FCString::Strcmp), and buildReadback says it will not find it.
+ */
 function plugins(root, prefix, files) {
   walk(root, {
     enter: (abs, rel, entries) => {
-      const plugin = entries.find((e) => e.isFile() && e.name.endsWith('.uplugin'));
+      const plugin = entries.find((e) => e.isFile() && isUplugin(e.name));
       if (plugin) {
         files[`${prefix}/${rel ? `${rel}/` : ''}${plugin.name}`] = { ...stamp(join(abs, plugin.name)), ext: 'uplugin' };
         return false;
@@ -128,19 +158,38 @@ function plugins(root, prefix, files) {
 }
 
 /**
+ * Why a snapshot key is not one, or null: a key is a /Game/ package path, a Plugins/... or an Engine/Plugins/... path, with no
+ * backslash and no empty, '.' or '..' segment after the root (so never one ending in '/'). snapshotProject leaves out any file
+ * whose key would break this, and snapshotProblems refuses such a key, so every snapshot snapshotProject writes passes.
+ */
+export function snapshotKeyProblem(key) {
+  if (typeof key !== 'string' || !/^(\/Game\/|Plugins\/|Engine\/Plugins\/)/.test(key) || key.includes('\\')
+    || key.split('/').some((s, i) => (s === '' && i > 0) || s === '.' || s === '..')) {
+    return `the snapshot key ${JSON.stringify(key)} is not a package path or a relative plugin path`;
+  }
+  return null;
+}
+
+/**
  * A snapshot of what a project holds, taken from the file system: every .uasset and .umap under <Project>/Content keyed by its package
  * path (Content/A/B.uasset is /Game/A/B), every .uplugin under <Project>/Plugins keyed project-relative (Plugins/...), and, with
  * engineDir, every .uplugin under <Engine>/Engine/Plugins/Marketplace keyed engine-relative (Engine/Plugins/Marketplace/...). Each
- * file is { size, mtimeMs, ext }. A missing Content or Plugins folder is empty. Links and junctions are not followed. The snapshot
- * holds no absolute path: project is the project folder's name.
+ * file is { size, mtimeMs, ext }. Extensions match in any case. A missing Content or Plugins folder is empty. Links and junctions
+ * are not followed. A file with no package name (Content/X/.uasset, Content/X/..uasset: no key snapshotKeyProblem accepts) is left
+ * out and listed in skipped by its project-relative path; the engine cannot name such a package either. The snapshot holds no
+ * absolute path: project is the project folder's name.
  */
 export function snapshotProject({ projectDir, engineDir = null, now = () => new Date() } = {}) {
   if (typeof projectDir !== 'string' || projectDir === '') throw new Error('snapshotProject needs projectDir');
   const files = {};
+  const skipped = [];
   walk(join(projectDir, 'Content'), {
     visit: (abs, rel) => {
       const m = /^(.*)\.(uasset|umap)$/i.exec(rel);
-      if (m) files[`/Game/${m[1]}`] = { ...stamp(abs), ext: m[2].toLowerCase() };
+      if (!m) return;
+      const key = `/Game/${m[1]}`;
+      if (snapshotKeyProblem(key)) skipped.push(`Content/${rel}`);
+      else files[key] = { ...stamp(abs), ext: m[2].toLowerCase() };
     },
   });
   plugins(join(projectDir, 'Plugins'), 'Plugins', files);
@@ -152,6 +201,7 @@ export function snapshotProject({ projectDir, engineDir = null, now = () => new 
     project: basename(projectDir),
     scope: { content: true, projectPlugins: true, enginePlugins: !!engineDir },
     files: Object.fromEntries(keys.map((k) => [k, files[k]])),
+    skipped: skipped.sort(),
   };
 }
 
@@ -160,14 +210,15 @@ export function snapshotProblems(snapshot) {
   if (!isObject(snapshot)) return ['the snapshot is not a JSON object'];
   const problems = [];
   if (snapshot.schema !== SNAPSHOT_SCHEMA) problems.push(`the snapshot schema is ${JSON.stringify(snapshot.schema ?? null)}, not ${SNAPSHOT_SCHEMA}`);
-  if (typeof snapshot.takenAt !== 'string' || Number.isNaN(Date.parse(snapshot.takenAt))) problems.push('the snapshot has no takenAt time');
+  if (!isTimestamp(snapshot.takenAt)) problems.push('the snapshot has no takenAt time (an ISO 8601 date-time with a zone)');
   if (!isObject(snapshot.scope)) problems.push('the snapshot has no scope');
+  if (snapshot.skipped !== undefined && (!Array.isArray(snapshot.skipped) || snapshot.skipped.some((p) => typeof p !== 'string'))) problems.push('the snapshot skipped list is not an array of strings');
   if (!isObject(snapshot.files)) problems.push('the snapshot has no files object');
   else {
     for (const [key, f] of Object.entries(snapshot.files)) {
-      if (!/^(\/Game\/|Plugins\/|Engine\/Plugins\/)/.test(key) || key.includes('\\') || key.split('/').some((s, i) => (s === '' && i > 0) || s === '.' || s === '..')) {
-        problems.push(`the snapshot key ${JSON.stringify(key)} is not a package path or a relative plugin path`);
-      } else if (!isObject(f) || !Number.isFinite(f.size) || !Number.isFinite(f.mtimeMs)) problems.push(`the snapshot entry ${key} has no size and mtimeMs`);
+      const keyProblem = snapshotKeyProblem(key);
+      if (keyProblem) problems.push(keyProblem);
+      else if (!isObject(f) || !Number.isFinite(f.size) || !Number.isFinite(f.mtimeMs)) problems.push(`the snapshot entry ${key} has no size and mtimeMs`);
     }
   }
   return problems;
@@ -199,28 +250,33 @@ export function diffSnapshots(before, after) {
 
 /**
  * The category and root folder of one snapshot key. `assetPack` (the install was an unreal-engine asset pack) makes a top-level
- * /Game/<Folder> outside /Game/Fab an asset-pack root (PIW:294-301); otherwise such a path is other.
- *   /Game/Fab/Megascans/...           fab-megascans   /Game/Fab/Megascans   (QIW:325)
- *   /Game/Fab/Materials/...           fab-materials   /Game/Fab/Materials   (QIW:143-150, :224)
- *   /Game/Fab/MetaHuman/...           fab-metahuman   /Game/Fab/MetaHuman   (MHW:60)
- *   /Game/Fab/<Name>/...              fab-generic     /Game/Fab/<Name>      (GIW:221-224)
- *   Plugins/<...>/<X>.uplugin         project-plugin  Plugins/<...>          (PLW:186-216 puts Fab's in Plugins/Marketplace/<X>)
- *   Engine/Plugins/Marketplace/<...>  engine-plugin   Engine/Plugins/Marketplace/<X> (PLW:34-38)
+ * /Game/<Folder> outside /Game/Fab an asset-pack root (PIW:294-301); otherwise such a path is other. Folder names compare with ASCII
+ * case folding (Fab, fab and FAB are one folder; see the header); the root keeps the case on disk.
+ *   /Game/Fab/Megascans/...                 fab-megascans   /Game/Fab/Megascans   (QIW:325)
+ *   /Game/Fab/Materials/...                 fab-materials   /Game/Fab/Materials   (QIW:143-150, :224)
+ *   /Game/Fab/MetaHuman/...                 fab-metahuman   /Game/Fab/MetaHuman   (MHW:60)
+ *   /Game/Fab/<Name>/...                    fab-generic     /Game/Fab/<Name>      (GIW:221-224)
+ *   Plugins/Marketplace/<X>/<X>.uplugin     project-plugin  Plugins/Marketplace/<X> (PLW:186-216 moves Fab's plugin there)
+ *   Engine/Plugins/Marketplace/<X>/<...>    engine-plugin   Engine/Plugins/Marketplace/<X> (PLW:34-38)
+ *   any other Plugins/<...>/<X>.uplugin     other           its folder: not where Fab puts a plugin
+ * A Fab plugin's .uplugin sits right in Marketplace/<Name>: PLW:186-216 moves the folder that holds it to Marketplace/<its name>.
  */
 export function classifyRoot(path, { assetPack = false } = {}) {
   const p = String(path);
   const parts = p.split('/');
   if (p.startsWith('/Game/')) {
     // parts: ['', 'Game', A, B, ...]
-    if (parts[2] === 'Fab' && parts.length > 4) {
-      const fixed = { Megascans: 'fab-megascans', Materials: 'fab-materials', MetaHuman: 'fab-metahuman' }[parts[3]];
-      return { category: fixed ?? 'fab-generic', root: `/Game/Fab/${parts[3]}` };
+    const top = foldCase(parts[2] ?? '');
+    if (top === 'fab' && parts.length > 4) {
+      const fixed = { megascans: 'fab-megascans', materials: 'fab-materials', metahuman: 'fab-metahuman' }[foldCase(parts[3])];
+      return { category: fixed ?? 'fab-generic', root: `/Game/${parts[2]}/${parts[3]}` };
     }
-    if (assetPack && parts[2] !== 'Fab' && parts.length > 3) return { category: 'asset-pack', root: `/Game/${parts[2]}` };
+    if (assetPack && top !== 'fab' && parts.length > 3) return { category: 'asset-pack', root: `/Game/${parts[2]}` };
     return { category: 'other', root: parts.length > 3 ? `/Game/${parts[2]}` : '/Game' };
   }
-  if (p.startsWith('Engine/Plugins/Marketplace/') && parts.length > 4) return { category: 'engine-plugin', root: parts.slice(0, -1).join('/') };
-  if (p.startsWith('Plugins/') && parts.length > 2) return { category: 'project-plugin', root: parts.slice(0, -1).join('/') };
+  if (p.startsWith('Engine/Plugins/Marketplace/') && parts.length === 5) return { category: 'engine-plugin', root: parts.slice(0, -1).join('/') };
+  if (p.startsWith('Plugins/') && parts.length === 4 && foldCase(parts[1]) === 'marketplace') return { category: 'project-plugin', root: parts.slice(0, -1).join('/') };
+  if ((p.startsWith('Plugins/') || p.startsWith('Engine/Plugins/')) && parts.length > 2) return { category: 'other', root: parts.slice(0, -1).join('/') };
   return { category: 'other', root: p };
 }
 
@@ -290,15 +346,16 @@ export function expectedRoots(installRecord) {
 
 // ---------- the read-back record
 
-/** Whether snapshot key `key` lies under the folder `root` (an exact, case-sensitive prefix match on whole segments). */
-export const underRoot = (key, root) => String(key).startsWith(`${root}/`);
+/** Whether snapshot key `key` lies under the folder `root`: a prefix match on whole segments, with ASCII case folding (see the header). */
+export const underRoot = (key, root) => foldCase(key).startsWith(`${foldCase(root)}/`);
 
 /**
- * A /Game package name the editor can look up and load: segments without '.', '\', ':' or empty parts (fab_readback.py PACKAGE is
- * the same pattern). The snapshot keys a file Content/A/My.Mesh.uasset as /Game/A/My.Mesh, which is a landed path but no package the
- * engine loads ('.' is one of INVALID_LONGPACKAGE_CHARACTERS, Engine/Source/Runtime/Core/Public/UObject/NameTypes.h:197).
+ * A /Game package name the editor can look up and load: segments without '.', '\', ':', a control character or empty parts
+ * (fab_readback.py PACKAGE is the same pattern). The snapshot keys a file Content/A/My.Mesh.uasset as /Game/A/My.Mesh, which is a
+ * landed path but no package the engine loads ('.' is one of INVALID_LONGPACKAGE_CHARACTERS,
+ * Engine/Source/Runtime/Core/Public/UObject/NameTypes.h:197; so are the line breaks and tab).
  */
-export const DESCRIBABLE_PACKAGE = /^\/Game(\/[^/\\.:]+)+$/;
+export const DESCRIBABLE_PACKAGE = /^\/Game(\/[^/\\.:\u0000-\u001f\u007f]+)+$/;
 
 const snapshotSummary = (s) => (s ? { takenAt: s.takenAt, files: Object.keys(s.files ?? {}).length } : null);
 const contentPaths = (paths) => paths.filter((p) => p.startsWith('/Game/'));
@@ -310,7 +367,7 @@ export const PLUGIN_ROOTS = Object.freeze(['Plugins', 'Engine/Plugins/Marketplac
  * Fab install (PLW:186-216 always adds Marketplace/<X>) and classifyRoot calls it other, so it never reaches landedPaths.
  */
 export const landedPath = (key) => {
-  if (!key.endsWith('.uplugin')) return key;
+  if (!isUplugin(key)) return key;
   const folder = key.split('/').slice(0, -1).join('/');
   return PLUGIN_ROOTS.includes(folder) ? key : folder;
 };
@@ -327,10 +384,22 @@ export const landedPath = (key) => {
  * shared Megascans, Materials and MetaHuman folders and an asset pack's folder are not named by the result: without a before
  * snapshot they are not-inventoried. With an exact root (a generic import, named after the result's title), a file under another
  * /Game/Fab/<Name> folder is another install's: it is listed in added or changed with category fab-generic, gets a problem, and is
- * never in landedPaths, with or without a before snapshot.
+ * never in landedPaths, with or without a before snapshot. A file under the exact root is this install's whatever that folder's
+ * name: a generic import titled Materials, Megascans or MetaHuman lands in the shared /Game/Fab/<that name> (GIW:221-224 names the
+ * folder after the title alone), so with or without a before snapshot it is landed, with a problem that the shared folder may
+ * hold another install's files too. Roots compare with ASCII case folding (see the header).
+ * Never attributed, with a problem each: a plugin outside Plugins/Marketplace/<Name> (or Engine/Plugins/Marketplace/<Name>), and any
+ * file whose landed path the ledger would refuse (fab-ledger.mjs landedPathProblem: a plugin folder named *.uplugin, a control
+ * character), so a landed read-back always fits the ledger.
+ * A before snapshot taken after the after snapshot is not a before snapshot of this install: the record still diffs it, with a
+ * problem (fab_readback.mjs refuses such a --before up front).
  * editorFacts (fab_readback.py's report) fills classes, meshes and materials, after redactPaths with `redact` ([[absolute path,
- * placeholder], ...]). factsRead is true only for a report that was neither refused nor ended by an exception; otherwise
- * factsNotReadReason says why, `factsNotRead` when the caller gives one (--no-editor, an editor that did not start or timed out).
+ * placeholder], ...]). factsRead is true only for a report that was neither refused nor ended by an exception and that described at
+ * least one of the landed describable packages (landedContent): a package is described when the report lists it in assets with
+ * described true (a mesh or material whose facts were read, or another class counted from the registry). A report that described
+ * none (every package missing from the registry, the describers failed to load, every load failed) gives factsRead false; one that
+ * described some lists the rest in a problem. Otherwise factsNotReadReason says why, `factsNotRead` when the caller gives one
+ * (--no-editor, an editor that did not start or timed out).
  */
 export function buildReadback({ installRecord, before = null, after = null, editorFacts = null, factsNotRead = null, redact = [] } = {}) {
   const f = installFacts(installRecord);
@@ -348,6 +417,16 @@ export function buildReadback({ installRecord, before = null, after = null, edit
   if (f.assetFormat === 'unreal-engine' && f.kind !== 'plugin') problems.push('an asset pack is attributed by exclusion: any added or changed top-level /Game folder outside /Game/Fab counts, including anything else saved there meanwhile');
   if (before && after && before.project && after.project && before.project !== after.project) problems.push(`the before snapshot is of project ${before.project}, the after snapshot of ${after.project}`);
   if (before?.scope?.enginePlugins && !after?.scope?.enginePlugins) problems.push('the before snapshot took engine plugins and the after snapshot did not: engine plugins were not compared');
+  if (before && after && isTimestamp(before.takenAt) && isTimestamp(after.takenAt) && Date.parse(before.takenAt) > Date.parse(after.takenAt)) {
+    problems.push(`the before snapshot (takenAt ${before.takenAt}) was taken after the after snapshot (${after.takenAt}): it is not a snapshot of the project before this install, so the diff may miss what landed`);
+  }
+  for (const [name, snap] of [['before', before], ['after', after]]) {
+    const skipped = Array.isArray(snap?.skipped) ? snap.skipped.length : 0;
+    if (skipped) problems.push(`the ${name} snapshot left out ${skipped} file(s) under Content with no package name (such as Content/X/.uasset)`);
+  }
+  // A path the ledger would refuse is never attributed, so recording a landed read-back cannot fail on it.
+  const ledgerRefuses = (k) => landedPathProblem(landedPath(k)) !== null;
+  const exact = expected.find((r) => r.exact);
 
   let added = [];
   let changed = [];
@@ -359,19 +438,29 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     problems.push('no after snapshot was taken');
   } else if (before) {
     ({ added, changed, removed } = diffSnapshots(before, after));
-    // A generic import's folder is named after this install (GIW:221-224): with that exact root known, another /Game/Fab/<Name>
+    // A generic import's folder is named after this install (GIW:221-224): with that exact root known, a file under it is this
+    // install's whatever the folder's category (a title such as Materials names a shared folder), and another /Game/Fab/<Name>
     // folder is some other install's, even though it has the same category.
-    const exact = expected.find((r) => r.exact);
     const fits = (k) => {
+      if (ledgerRefuses(k)) return false;
+      if (exact && underRoot(k, exact.root)) return true;
       const c = classifyRoot(k, { assetPack }).category;
       if (c === 'other' || (allowed.size !== 0 && !allowed.has(c))) return false;
-      return !(c === 'fab-generic' && exact && !underRoot(k, exact.root));
+      return !(c === 'fab-generic' && exact);
     };
     attributable = [...added, ...changed].filter(fits);
     const unrelated = [...added, ...changed].filter((k) => !fits(k));
     if (unrelated.length) problems.push(`${unrelated.length} added or changed file(s) lie outside the roots this install writes to and are not counted as landed`);
-    const rootPlugins = [...added, ...changed].filter((k) => k.endsWith('.uplugin') && PLUGIN_ROOTS.includes(k.split('/').slice(0, -1).join('/')));
+    const refused = sorted([...added, ...changed].filter(ledgerRefuses).map(landedPath));
+    if (refused.length) problems.push(`${refused.map((p) => JSON.stringify(p)).join(', ')}: not a path the ledger can record (fab-ledger.mjs landedPathProblem), so not counted as landed`);
+    const rootPlugins = [...added, ...changed].filter((k) => isUplugin(k) && PLUGIN_ROOTS.includes(k.split('/').slice(0, -1).join('/')));
     if (rootPlugins.length) problems.push(`${rootPlugins.join(', ')}: a .uplugin directly in a plugins folder is not where Fab installs (PLW:186-216), and the engine then searches no deeper there, so no other plugin under it loads (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1177-1210)`);
+    const oddCase = sorted(attributable.filter((k) => isUplugin(k) && !k.endsWith('.uplugin')));
+    if (oddCase.length) problems.push(`${oddCase.join(', ')}: the extension is not lower-case .uplugin; Fab installs it (PLW:171-177 ignores case) but the engine's plugin search matches .uplugin exactly (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1159-1162), so the editor will not find this plugin`);
+    if (f.kind === 'plugin') {
+      const outside = sorted([...added, ...changed].filter((k) => isUplugin(k) && classifyRoot(k).category === 'other' && !rootPlugins.includes(k)).map(landedPath));
+      if (outside.length) problems.push(`${outside.join(', ')}: a plugin outside Plugins/Marketplace/<Name>, where Fab puts the plugins it installs (PLW:186-216), so not counted as landed`);
+    }
     if (exact) {
       const others = sorted(unrelated.filter((k) => classifyRoot(k).category === 'fab-generic').map((k) => classifyRoot(k).root));
       for (const root of others) problems.push(`files landed in ${root}, not in this install's ${exact.root}: another install's folder, not counted as landed`);
@@ -381,8 +470,7 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     if (state === 'nothing-landed') problems.push('nothing attributable landed between the snapshots; the toolset gives no completion signal, so the import may still be running');
   } else {
     // Only the exact root counts here: any other /Game/Fab/<Name> is left out, as with a before snapshot.
-    const exact = expected.find((r) => r.exact);
-    const present = exact && !startedNothing ? Object.keys(after.files ?? {}).filter((k) => underRoot(k, exact.root)).sort() : [];
+    const present = exact && !startedNothing ? Object.keys(after.files ?? {}).filter((k) => underRoot(k, exact.root) && !ledgerRefuses(k)).sort() : [];
     if (present.length) {
       state = 'landed';
       added = present;
@@ -404,6 +492,10 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     }
   }
 
+  if (state === 'landed' && exact && classifyRoot(`${exact.root}/x`).category !== 'fab-generic') {
+    problems.push(`this install's folder ${exact.root} is also a shared Fab folder (${classifyRoot(`${exact.root}/x`).category}): files another install put there at the same time cannot be told apart`);
+  }
+
   const landedPathsList = sorted(attributable.map(landedPath));
   const content = contentPaths(landedPathsList);
   const undescribable = content.filter((p) => !DESCRIBABLE_PACKAGE.test(p));
@@ -414,14 +506,23 @@ export function buildReadback({ installRecord, before = null, after = null, edit
   const report = isObject(editorFacts) ? redactPaths(editorFacts, redact) : null;
   const facts = report && !report.refused ? report : null;
   if (facts) for (const p of Array.isArray(facts.problems) ? facts.problems : []) problems.push(`editor: ${p}`);
-  const factsRead = !!facts && !facts.error;
+  // Which of the packages the editor was asked to describe it did describe: listed in assets with described true.
+  const wanted = content.filter((p) => DESCRIBABLE_PACKAGE.test(p));
+  const described = new Set((facts && Array.isArray(facts.assets) ? facts.assets : []).filter((a) => isObject(a) && a.described === true).map((a) => a.package));
+  const gaps = wanted.filter((p) => !described.has(p));
+  const describedNone = !!facts && !facts.error && wanted.length > 0 && gaps.length === wanted.length;
+  if (facts && !facts.error && !describedNone && gaps.length) {
+    problems.push(`the editor did not describe ${gaps.length} of ${wanted.length} landed package(s) (not in the asset registry, not loaded, or no describer): ${gaps.slice(0, 20).join(', ')}${gaps.length > 20 ? ', ...' : ''}`);
+  }
+  const factsRead = !!facts && !facts.error && !describedNone;
   let factsNotReadReason = null;
   if (!factsRead) {
     factsNotReadReason = factsNotRead ?? (report?.refused ? `fab_readback.py refused the request: ${report.refused}`
       : report?.error ? 'fab_readback.py raised an exception'
-        : content.length === 0 ? 'no landed content package to describe'
-          : content.length === undescribable.length ? 'no landed content package has a name the editor can load'
-            : 'no editor report was given');
+        : describedNone ? `the editor report described none of the ${wanted.length} landed package(s) (not in the asset registry, not loaded, or no describer)`
+          : content.length === 0 ? 'no landed content package to describe'
+            : content.length === undescribable.length ? 'no landed content package has a name the editor can load'
+              : 'no editor report was given');
   }
   return {
     schema: READBACK_SCHEMA,

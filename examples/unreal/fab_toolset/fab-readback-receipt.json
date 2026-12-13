@@ -5,7 +5,7 @@
   "entryPoint": "examples/unreal/fab_toolset/fab_readback.mjs",
   "engine": {
     "buildVersion": "5.8.3 (CL 58210709)",
-    "buildVersionNote": "Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist is the same, so it is one build",
+    "buildVersionNote": "Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist matches, from which we infer it is one build (an inference, not checked against the binaries)",
     "reportedBySetupEditor": "5.8.4-58210709+++UE5+Release-5.8",
     "reportedByReadbackEditor": "5.8.4-58210709+++UE5+Release-5.8",
     "distribution": "installed Launcher binary engine"
@@ -43,7 +43,7 @@
       "exit": 0,
       "timedOut": false,
       "launched": true,
-      "seconds": 20
+      "seconds": 21
     },
     "created": [
       {
@@ -280,14 +280,38 @@
       "entitledLicenses": null,
       "fabUrlKeptExactly": true,
       "sources": {
-        "fabUrl": "GetFabListingDetails",
-        "title": "GetFabListingDetails",
-        "seller": "GetFabListingDetails",
-        "listingType": "GetFabListingDetails",
-        "licenses": "GetFabListingDetails",
-        "aiTrainingForbidden": "GetFabListingDetails",
-        "aiGenerated": "GetFabListingDetails",
-        "kind": "InstallFabListing"
+        "fabUrl": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "title": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "seller": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "listingType": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "licenses": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "aiTrainingForbidden": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "aiGenerated": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "kind": {
+          "tool": "InstallFabListing",
+          "atLastInstall": true
+        }
       },
       "absent": [
         "distributionMethod",
@@ -389,14 +413,38 @@
       "entitledLicenses": null,
       "fabUrlKeptExactly": true,
       "sources": {
-        "fabUrl": "GetFabListingDetails",
-        "title": "GetFabListingDetails",
-        "seller": "GetFabListingDetails",
-        "listingType": "GetFabListingDetails",
-        "licenses": "GetFabListingDetails",
-        "aiTrainingForbidden": "GetFabListingDetails",
-        "aiGenerated": "GetFabListingDetails",
-        "kind": "InstallFabListing"
+        "fabUrl": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "title": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "seller": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "listingType": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "licenses": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "aiTrainingForbidden": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "aiGenerated": {
+          "tool": "GetFabListingDetails",
+          "atLastInstall": true
+        },
+        "kind": {
+          "tool": "InstallFabListing",
+          "atLastInstall": true
+        }
       },
       "absent": [
         "distributionMethod",

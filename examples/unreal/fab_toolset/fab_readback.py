@@ -11,6 +11,9 @@ of the project) and judges; this file only describes the landed packages the req
     examples/unreal/editor_probes/asset_probe.py, loaded from the path the request gives under the module name that file's guard
     recognises, so its probe does not run;
   - every other class (worlds, textures, skeletal meshes) is counted from the registry only and never loaded.
+Each asset in the report's "assets" says whether it was described: true for a counted class, and for a mesh or material only when its
+facts were read (a package missing from the registry, a load that returned nothing, a describer that failed to load or raised is
+false). fab-readback-checks.mjs buildReadback counts a report that described none of the landed packages as facts not read.
 A module that cannot be loaded is a problem in the report, never a copy of its functions.
 
 Run it in the editor; fab_readback.mjs starts it on the project as a separate, later session than the install:
@@ -43,10 +46,10 @@ NATIVE_MODULE = "agent_unreal_import_native"
 PROBE_MODULE = "agent_unreal_asset_probe"
 NATIVE_READ_FROM = "loaded-asset (fab read-back, separate editor session)"
 SETTLE_SECONDS = 1.0
-# A package name the editor can look up and load: /Game/ and segments without '.', '\\', ':' or empty parts. The same pattern as
-# DESCRIBABLE_PACKAGE in fab-readback-checks.mjs. The snapshot keys Content/A/My.Mesh.uasset as /Game/A/My.Mesh: such a name is
+# A package name the editor can look up and load: /Game/ and segments without '.', '\\', ':', a control character or empty parts.
+# The same pattern as DESCRIBABLE_PACKAGE in fab-readback-checks.mjs; \Z, not $, so a trailing newline does not match. The snapshot keys Content/A/My.Mesh.uasset as /Game/A/My.Mesh: such a name is
 # skipped on its own (listed in "skipped", with a problem) and the rest of the request is still described.
-PACKAGE = re.compile(r"/Game(/[^/\\.:]+)+\Z")
+PACKAGE = re.compile(r"/Game(/[^/\\.:\x00-\x1f\x7f]+)+\Z")
 
 report = {
     "schema": REPORT_SCHEMA,
@@ -134,9 +137,12 @@ def describe(packages):
             report["missing"].append(package)
             continue
         for asset_name, cls in entries:
-            report["assets"].append({"package": package, "asset": asset_name, "class": cls})
+            # A counted class is described by its class; a mesh or material only once its facts are read.
+            listed = {"package": package, "asset": asset_name, "class": cls, "described": False}
+            report["assets"].append(listed)
             report["classes"][cls] = report["classes"].get(cls, 0) + 1
             if cls not in ("StaticMesh", "Material", "MaterialInstanceConstant"):
+                listed["described"] = True
                 continue
             object_path = "%s.%s" % (package, asset_name)
             try:
@@ -146,11 +152,13 @@ def describe(packages):
                 elif cls == "StaticMesh":
                     if report["nativeReadBack"]["loaded"]:
                         report["meshes"].append(native.read_back(asset, None, None, None, NATIVE_READ_FROM))
+                        listed["described"] = True
                 elif report["assetProbe"]["loaded"]:
                     facts = probe.describe_material(asset) if cls == "Material" else probe.describe_instance(asset)
                     entry = {"asset": object_path, "class": cls}
                     entry.update(facts)
                     report["materials"].append(entry)
+                    listed["described"] = True
             except Exception as exc:
                 report["problems"].append("%s: %s: %s" % (object_path, type(exc).__name__, str(exc)[:300]))
     if report["missing"]:
