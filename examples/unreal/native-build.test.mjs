@@ -41,6 +41,18 @@ test('writeCodeProject writes the descriptor, both targets and the module folder
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('writeCodeProject writes explicit plugin enables and disables, keeping names as enables', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-build-'));
+  try {
+    const src = join(root, 'src', 'Mod'); mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, 'Mod.Build.cs'), '// module');
+    const uproject = writeCodeProject({ root: join(root, 'proj'), name: 'Demo', modules: [{ name: 'Mod', type: 'Runtime', sourceDir: src }],
+      plugins: ['PythonScriptPlugin', { name: 'Fab', enabled: false }, { name: 'ToolsetRegistry', enabled: true }, { name: 'Other' }] });
+    assert.deepEqual(JSON.parse(readFileSync(uproject, 'utf8')).Plugins, [
+      { Name: 'PythonScriptPlugin', Enabled: true }, { Name: 'Fab', Enabled: false }, { Name: 'ToolsetRegistry', Enabled: true }, { Name: 'Other', Enabled: true }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('buildArguments appends extra arguments after the version flags and leaves the default list unchanged', () => {
   const base = buildArguments({ target: 'DemoEditor', uproject: 'x', compiler: '14.1.2' });
   assert.deepEqual(buildArguments({ target: 'DemoEditor', uproject: 'x', compiler: '14.1.2', extraArgs: ['-ForceUnity'] }), [...base, '-ForceUnity']);
