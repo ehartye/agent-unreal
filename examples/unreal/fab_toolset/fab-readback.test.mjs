@@ -1,0 +1,601 @@
+// node --test examples/unreal/fab_toolset/fab-readback.test.mjs  (no Unreal, no network, no dependencies; the fab_readback.py tests also
+// run the system python)
+// Each test builds a throwaway project folder of placeholder files (a few bytes each, no Fab content) in a new OS-temp folder, and
+// install records the way fab_driver.mjs makes them: makeRecord over a synthetic InstallFabListing result shaped as
+// SerializeInstallStarted writes it (Engine/Plugins/Fab/Source/Fab/Private/FabToolsetJson.cpp:876-909). No engine has answered them.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { makeRecord } from './fab-driver-checks.mjs';
+import { IDS, installChooseFile, pythonError, pythonOk } from './fab-driver-fixtures.mjs';
+import {
+  READBACK_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, classifyRoot, diffSnapshots, expectedRoots, redactPaths, sanitizeDisplayTitle, sanitizeFolderName,
+  snapshotProject,
+} from './fab-readback-checks.mjs';
+
+const CLI = join(import.meta.dirname, 'fab_readback.mjs');
+const RECORD_KEYS = ['schema', 'listingId', 'assetFormat', 'kind', 'completionSignal', 'snapshots', 'state', 'expectedRoots', 'landedPaths',
+  'roots', 'added', 'changed', 'removed', 'classes', 'meshes', 'materials', 'problems'];
+
+/** A new empty project folder with a .uproject; removed after the test. */
+function project(t, name = 'Proj') {
+  const root = mkdtempSync(join(tmpdir(), 'fab-readback-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, name);
+  mkdirSync(dir);
+  writeFileSync(join(dir, `${name}.uproject`), '{"FileVersion":3,"Plugins":[{"Name":"PythonScriptPlugin","Enabled":true}]}');
+  return { root, dir, uproject: join(dir, `${name}.uproject`) };
+}
+/** Writes a placeholder file (relative to `base`) and pins its mtime, so a later rewrite is seen as changed without waiting. */
+function put(base, rel, bytes = 'x', when = new Date('2026-01-01T00:00:00Z')) {
+  const p = join(base, ...rel.split('/'));
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, bytes);
+  utimesSync(p, when, when);
+  return p;
+}
+const LATER = new Date('2026-02-01T00:00:00Z');
+
+/** An InstallFabListing record as fab_driver.mjs prints it: handed-to-editor with kind and title (FTJ:876-909). */
+function install(args, { title = 'Synthetic Crate 1.0', kind = 'content' } = {}) {
+  const result = { listingId: args.listingId, assetFormat: args.assetFormat, title, status: 'handed-to-editor', kind, message: 'synthetic' };
+  if (args.engineVersion) result.engineVersion = args.engineVersion;
+  return makeRecord({ tool: 'InstallFabListing', args, raw: pythonOk(result) });
+}
+const GLB = () => install({ listingId: IDS.listing, assetFormat: 'glb', title: 'Synthetic Crate 1.0' });
+const CRATE = `/Game/Fab/${sanitizeFolderName('Synthetic Crate 1.0')}`;
+
+const noAbsolutePaths = (value, ...dirs) => {
+  const json = JSON.stringify(value);
+  for (const d of dirs) {
+    assert.equal(json.includes(d), false, `${d} leaked`);
+    assert.equal(json.includes(d.replace(/\\/g, '\\\\')), false, `${d} leaked (escaped)`);
+  }
+  assert.equal(/[A-Za-z]:[\\/]/.test(json) || /"\/(Users|home|tmp)\//.test(json), false, `an absolute path in ${json}`);
+};
+
+test('the folder sanitiser replaces every character the engine refuses in a package path, and / (AssetUtils.cpp:16-27)', () => {
+  assert.equal(sanitizeFolderName('Synthetic Crate 1.0'), 'Synthetic_Crate_1_0');
+  assert.equal(sanitizeFolderName('a/b\\c:d*e?f"g<h>i|j\'k,l.m&n!o~p@q#r(s)t{u}v[w]x=y;z^%$`'), 'a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_q_r_s_t_u_v_w_x_y_z____');
+  assert.equal(sanitizeFolderName('Caf\u00e9-Rock_2'), 'Caf\u00e9-Rock_2', 'other Unicode, - and _ are kept');
+});
+
+test('the display title is cleaned as the toolset cleans it before naming the folder (FabToolsetJson.cpp:476-517)', () => {
+  assert.equal(sanitizeDisplayTitle('  Two \t Words\r\n', IDS.listing), 'Two Words');
+  assert.equal(sanitizeDisplayTitle('\u0085\u2028 ', IDS.listing), IDS.listing, 'only control or line-break characters: the fallback');
+  assert.equal(sanitizeDisplayTitle(undefined, IDS.listing), IDS.listing);
+  assert.equal(sanitizeDisplayTitle('x'.repeat(130), IDS.listing).length, 120);
+  assert.equal(sanitizeDisplayTitle(`${'x'.repeat(119)}\u{1F600}`, IDS.listing), 'x'.repeat(119), 'a surrogate pair is not split at the cap');
+});
+
+test('a project with no Content or Plugins folder snapshots empty, with no absolute path', (t) => {
+  const p = project(t);
+  const s = snapshotProject({ projectDir: p.dir });
+  assert.equal(s.schema, SNAPSHOT_SCHEMA);
+  assert.deepEqual(s.files, {});
+  assert.equal(s.project, 'Proj');
+  assert.deepEqual(s.scope, { content: true, projectPlugins: true, enginePlugins: false });
+  assert.ok(!Number.isNaN(Date.parse(s.takenAt)));
+  noAbsolutePaths(s, p.root);
+});
+
+test('the snapshot keys packages by /Game path, plugins by relative path, and ignores everything else', (t) => {
+  const p = project(t);
+  const engine = mkdtempSync(join(tmpdir(), 'fab-readback-engine-'));
+  t.after(() => rmSync(engine, { recursive: true, force: true }));
+  put(p.dir, 'Content/Props/SM_Box.uasset', 'abc');
+  put(p.dir, 'Content/Maps/L_Test.umap');
+  put(p.dir, 'Content/Props/readme.txt');
+  put(p.dir, 'Plugins/Marketplace/SynthPlug/SynthPlug.uplugin', '{}');
+  put(p.dir, 'Plugins/Marketplace/SynthPlug/Content/Inner/Inner.uplugin', '{}'); // inside a plugin: the engine stops at the first .uplugin
+  put(p.dir, 'Plugins/Own/Nested/Deep/Deep.uplugin', '{}');
+  put(engine, 'Engine/Plugins/Marketplace/EngPlug/EngPlug.uplugin', '{}');
+  const s = snapshotProject({ projectDir: p.dir, engineDir: engine });
+  assert.deepEqual(Object.keys(s.files), ['/Game/Maps/L_Test', '/Game/Props/SM_Box', 'Engine/Plugins/Marketplace/EngPlug/EngPlug.uplugin',
+    'Plugins/Marketplace/SynthPlug/SynthPlug.uplugin', 'Plugins/Own/Nested/Deep/Deep.uplugin']);
+  assert.deepEqual([s.files['/Game/Props/SM_Box'].size, s.files['/Game/Props/SM_Box'].ext, s.files['/Game/Maps/L_Test'].ext], [3, 'uasset', 'umap']);
+  assert.equal(s.scope.enginePlugins, true);
+  noAbsolutePaths(s, p.root, engine);
+});
+
+test('a link loop under Content is not followed', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Loop/SM_A.uasset');
+  // A junction needs no privilege on Windows; elsewhere the type is ignored and a directory link is made.
+  symlinkSync(join(p.dir, 'Content'), join(p.dir, 'Content', 'Loop', 'Back'), 'junction');
+  assert.deepEqual(Object.keys(snapshotProject({ projectDir: p.dir }).files), ['/Game/Loop/SM_A']);
+});
+
+test('expected roots follow the engine workflow for each format and kind', () => {
+  const roots = (r) => expectedRoots(r).map((x) => x.root);
+  assert.deepEqual(roots(GLB()), [CRATE]);
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'fbx' }, { title: 'Two  Words' })), ['/Game/Fab/Two_Words'], 'the display title collapses the double space first');
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'converted-files' })), [CRATE]);
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'gltf' })), [CRATE, '/Game/Fab/Megascans', '/Game/Fab/Materials']);
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'metahuman' })), ['/Game/Fab/MetaHuman']);
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.8', distributionMethod: 'asset_pack' })), ['/Game/<Pack>']);
+  assert.deepEqual(roots(install({ listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.8', distributionMethod: 'code_plugin' }, { kind: 'plugin' })),
+    ['Plugins/Marketplace', 'Engine/Plugins/Marketplace']);
+  // No decoded result (the call timed out): the arguments still give the format; the folder falls back to the listing id.
+  const timedOut = makeRecord({ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'glb' }, raw: { complete: false, error: '', value: '' } });
+  assert.deepEqual(roots(timedOut), [`/Game/Fab/${IDS.listing}`]);
+  const timedOutTitled = makeRecord({ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'fbx', title: ' Synthetic\nCrate 1.0 ' }, raw: { complete: false, error: '', value: '' } });
+  assert.deepEqual(roots(timedOutTitled), [CRATE], 'the title the call sent, cleaned as FT:1110 cleans it');
+  for (const r of expectedRoots(GLB())) assert.match(r.source, /GenericImportWorkflow|GIW:\d+/);
+});
+
+test('classifyRoot names the category and root folder of a path', () => {
+  assert.deepEqual(classifyRoot('/Game/Fab/Crate/SM_Crate'), { category: 'fab-generic', root: '/Game/Fab/Crate' });
+  assert.deepEqual(classifyRoot('/Game/Fab/Megascans/3D/Rock_x1/High/SM_Rock'), { category: 'fab-megascans', root: '/Game/Fab/Megascans' });
+  assert.deepEqual(classifyRoot('/Game/Fab/Materials/M_Master'), { category: 'fab-materials', root: '/Game/Fab/Materials' });
+  assert.deepEqual(classifyRoot('/Game/Fab/MetaHuman/MH_A'), { category: 'fab-metahuman', root: '/Game/Fab/MetaHuman' });
+  assert.deepEqual(classifyRoot('/Game/Pack/Meshes/SM_A', { assetPack: true }), { category: 'asset-pack', root: '/Game/Pack' });
+  assert.deepEqual(classifyRoot('/Game/Pack/Meshes/SM_A'), { category: 'other', root: '/Game/Pack' });
+  assert.deepEqual(classifyRoot('Plugins/Marketplace/P/P.uplugin'), { category: 'project-plugin', root: 'Plugins/Marketplace/P' });
+  assert.deepEqual(classifyRoot('Engine/Plugins/Marketplace/P/P.uplugin'), { category: 'engine-plugin', root: 'Engine/Plugins/Marketplace/P' });
+});
+
+test('nothing-landed needs both snapshots, says no completion signal, and is never claimed without a before snapshot', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Maps/L_Main.umap');
+  const before = snapshotProject({ projectDir: p.dir });
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual(Object.keys(r), RECORD_KEYS);
+  assert.deepEqual([r.schema, r.state, r.completionSignal, r.kind, r.listingId, r.assetFormat], [READBACK_SCHEMA, 'nothing-landed', 'none', 'content', IDS.listing, 'glb']);
+  assert.deepEqual([r.landedPaths, r.added, r.changed, r.removed, r.roots], [[], [], [], [], []]);
+  assert.deepEqual([r.snapshots.before.files, r.snapshots.after.files], [1, 1]);
+  assert.deepEqual([r.classes, r.meshes, r.materials], [null, null, null]);
+  assert.match(r.problems.join('\n'), /no completion signal/);
+  const noBefore = buildReadback({ installRecord: GLB(), after: snapshotProject({ projectDir: p.dir }) });
+  assert.equal(noBefore.state, 'not-inventoried');
+  assert.equal(noBefore.snapshots.before, null);
+  assert.equal(buildReadback({ installRecord: GLB(), before }).state, 'not-inventoried', 'no after snapshot');
+});
+
+test('a generic import landing in /Game/Fab/<Name> is landed; an unrelated change beside it is not counted', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Maps/L_Main.umap');
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'mesh');
+  put(p.dir, `Content/${CRATE.slice(6)}/M_Crate.uasset`, 'mat');
+  put(p.dir, 'Content/Maps/L_Main.umap', 'saved again', LATER);
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.equal(r.state, 'landed');
+  assert.deepEqual(r.landedPaths, [`${CRATE}/M_Crate`, `${CRATE}/SM_Crate`]);
+  assert.deepEqual(r.added, [`${CRATE}/M_Crate`, `${CRATE}/SM_Crate`]);
+  assert.deepEqual(r.changed, ['/Game/Maps/L_Main'], 'the diff is reported whole');
+  assert.deepEqual(r.roots, [{ root: '/Game/Fab/Synthetic_Crate_1_0', category: 'fab-generic', added: 2, changed: 0 }, { root: '/Game/Maps', category: 'other', added: 0, changed: 1 }]);
+  assert.match(r.problems.join('\n'), /1 added or changed file\(s\) lie outside the roots/);
+  noAbsolutePaths(r, p.root);
+});
+
+test('only changes outside the install\'s roots leave it nothing-landed', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Maps/L_Main.umap');
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/Maps/L_Main.umap', 'saved again', LATER);
+  put(p.dir, 'Content/Fab/MetaHuman/MH_Other.uasset'); // another kind of Fab install, not this glb
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.equal(r.state, 'nothing-landed');
+  assert.deepEqual(r.landedPaths, []);
+  assert.deepEqual(r.added, ['/Game/Fab/MetaHuman/MH_Other']);
+});
+
+test('a reinstall to the same paths counts as changed, not as nothing landed', (t) => {
+  const p = project(t);
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'mesh');
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'mesh', LATER); // same size, re-imported later
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([r.state, r.added, r.changed, r.landedPaths], ['landed', [], [`${CRATE}/SM_Crate`], [`${CRATE}/SM_Crate`]]);
+  assert.deepEqual(r.roots, [{ root: CRATE, category: 'fab-generic', added: 0, changed: 1 }]);
+});
+
+test('removed files are reported and do not make an install landed', (t) => {
+  const p = project(t);
+  put(p.dir, 'Content/Old/SM_Gone.uasset');
+  put(p.dir, 'Plugins/Marketplace/Gone/Gone.uplugin');
+  const before = snapshotProject({ projectDir: p.dir });
+  rmSync(join(p.dir, 'Content', 'Old'), { recursive: true });
+  rmSync(join(p.dir, 'Plugins'), { recursive: true });
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([r.state, r.removed], ['nothing-landed', ['/Game/Old/SM_Gone', 'Plugins/Marketplace/Gone']]);
+  assert.deepEqual(diffSnapshots(before, snapshotProject({ projectDir: p.dir })).removed, ['/Game/Old/SM_Gone', 'Plugins/Marketplace/Gone/Gone.uplugin']);
+});
+
+test('a Megascans gltf lands under /Game/Fab/Megascans with its shared materials', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/Fab/Megascans/3D/Synthetic_Rock_abc123/High/SM_Rock.uasset');
+  put(p.dir, 'Content/Fab/Materials/MegascansMaterials/M_MS_Default.uasset');
+  const r = buildReadback({ installRecord: install({ listingId: IDS.listing, assetFormat: 'gltf' }), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.equal(r.state, 'landed');
+  assert.deepEqual(r.roots.map((x) => [x.root, x.category, x.added]), [['/Game/Fab/Materials', 'fab-materials', 1], ['/Game/Fab/Megascans', 'fab-megascans', 1]]);
+  assert.equal(r.landedPaths.length, 2);
+  // Without a before snapshot the shared Megascans folders cannot be attributed.
+  assert.equal(buildReadback({ installRecord: install({ listingId: IDS.listing, assetFormat: 'gltf' }, { title: 'Rock' }), after: snapshotProject({ projectDir: p.dir }) }).state, 'not-inventoried');
+});
+
+test('a MetaHuman lands in /Game/Fab/MetaHuman, which without a before snapshot is not attributable', (t) => {
+  const p = project(t);
+  const mh = install({ listingId: IDS.listing, assetFormat: 'metahuman' });
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/Fab/MetaHuman/MH_Synthetic.uasset');
+  const after = snapshotProject({ projectDir: p.dir });
+  const r = buildReadback({ installRecord: mh, before, after });
+  assert.deepEqual([r.state, r.landedPaths, r.roots[0].category], ['landed', ['/Game/Fab/MetaHuman/MH_Synthetic'], 'fab-metahuman']);
+  const without = buildReadback({ installRecord: mh, after });
+  assert.deepEqual([without.state, without.landedPaths], ['not-inventoried', []]);
+});
+
+test('an asset pack lands in /Game/<Pack>: landed with a before snapshot, not-inventoried without', (t) => {
+  const p = project(t);
+  const pack = install({ listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.8', distributionMethod: 'asset_pack' });
+  put(p.dir, 'Content/Maps/L_Main.umap');
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/SyntheticPack/Meshes/SM_A.uasset');
+  put(p.dir, 'Content/SyntheticPack/Maps/Demo.umap');
+  const after = snapshotProject({ projectDir: p.dir });
+  const r = buildReadback({ installRecord: pack, before, after });
+  assert.deepEqual([r.state, r.kind], ['landed', 'content']);
+  assert.deepEqual(r.roots, [{ root: '/Game/SyntheticPack', category: 'asset-pack', added: 2, changed: 0 }]);
+  assert.deepEqual(r.landedPaths, ['/Game/SyntheticPack/Maps/Demo', '/Game/SyntheticPack/Meshes/SM_A']);
+  const without = buildReadback({ installRecord: pack, after });
+  assert.deepEqual([without.state, without.landedPaths, without.snapshots.before], ['not-inventoried', [], null]);
+});
+
+test('a code plugin lands in the project\'s or the engine\'s Plugins/Marketplace', (t) => {
+  const p = project(t);
+  const engine = mkdtempSync(join(tmpdir(), 'fab-readback-engine-'));
+  t.after(() => rmSync(engine, { recursive: true, force: true }));
+  const plugin = install({ listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.8', distributionMethod: 'code_plugin' }, { kind: 'plugin' });
+  const before = snapshotProject({ projectDir: p.dir, engineDir: engine });
+  put(p.dir, 'Plugins/Marketplace/SynthPlug/SynthPlug.uplugin', '{}');
+  put(engine, 'Engine/Plugins/Marketplace/SynthEng/SynthEng.uplugin', '{}');
+  const after = snapshotProject({ projectDir: p.dir, engineDir: engine });
+  const r = buildReadback({ installRecord: plugin, before, after });
+  assert.deepEqual([r.state, r.kind], ['landed', 'plugin']);
+  assert.deepEqual(r.landedPaths, ['Engine/Plugins/Marketplace/SynthEng', 'Plugins/Marketplace/SynthPlug']);
+  assert.deepEqual(r.roots.map((x) => [x.root, x.category]), [['Engine/Plugins/Marketplace/SynthEng', 'engine-plugin'], ['Plugins/Marketplace/SynthPlug', 'project-plugin']]);
+  noAbsolutePaths(r, p.root, engine);
+  // The plugin folder is named after its .uplugin, which the result does not give: no before snapshot, no attribution.
+  assert.equal(buildReadback({ installRecord: plugin, after }).state, 'not-inventoried');
+});
+
+test('without a before snapshot, files under the generic /Game/Fab/<Name> are landed with a note that only the folder name ties them to the install', (t) => {
+  const p = project(t);
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  put(p.dir, 'Content/Fab/Other/SM_Other.uasset');
+  const r = buildReadback({ installRecord: GLB(), after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([r.state, r.landedPaths, r.snapshots.before], ['landed', [`${CRATE}/SM_Crate`], null]);
+  assert.match(r.problems.join('\n'), /no before snapshot: .* only because the engine names that folder/);
+});
+
+test('a call that started no download is never landed, whatever changed; an incomplete one may be', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const after = snapshotProject({ projectDir: p.dir });
+  const chooseFile = makeRecord({ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'fbx', title: 'Synthetic Crate 1.0' }, raw: pythonOk(installChooseFile()) });
+  const refused = makeRecord({ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'glb', title: 'Synthetic Crate 1.0' }, raw: pythonError('Fab returned no download for this format.') });
+  for (const record of [chooseFile, refused]) {
+    for (const r of [buildReadback({ installRecord: record, before, after }), buildReadback({ installRecord: record, after })]) {
+      assert.deepEqual([r.state, r.landedPaths], ['not-inventoried', []], record.state);
+      assert.match(r.problems.join('\n'), new RegExp(`state is ${record.state}: that call started no download`));
+    }
+  }
+  const incomplete = makeRecord({ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'glb', title: 'Synthetic Crate 1.0' }, raw: { complete: false, error: '', value: '' } });
+  const r = buildReadback({ installRecord: incomplete, before, after });
+  assert.deepEqual([incomplete.state, r.state, r.landedPaths], ['incomplete', 'landed', [`${CRATE}/SM_Crate`]]);
+  assert.match(r.problems.join('\n'), /may or may not have started a download/);
+});
+
+test('editor text is redacted before it enters the record: no machine path survives', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const facts = {
+    classes: { StaticMesh: 1 }, materials: [],
+    meshes: [{ asset: `${CRATE}/SM_Crate.SM_Crate`, unreadable: { boundsCm: `failed reading ${join(p.dir, 'Saved', 'x.bin')}` } }],
+    problems: [`could not load missing.py: FileNotFoundError: [Errno 2] No such file or directory: '${join(p.root, 'with space', 'missing.py')}'`,
+      'a UNC one: \\\\server\\share\\file.txt', 'D:/Some Folder/elsewhere.py is gone'],
+  };
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }), editorFacts: facts, redact: [[p.dir, '<project>']] });
+  noAbsolutePaths(r, p.root);
+  assert.match(r.meshes[0].unreadable.boundsCm, /failed reading <project>/);
+  assert.equal(r.meshes[0].asset, `${CRATE}/SM_Crate.SM_Crate`, 'package paths are kept');
+  assert.deepEqual(r.problems.filter((x) => x.startsWith('editor:')).map((x) => x.replace(/^.*?(<path>|<project>).*$/, '$1')), ['<path>', '<path>', '<path>']);
+  assert.deepEqual(redactPaths({ n: 1, list: ['/Game/A/B', true] }), { n: 1, list: ['/Game/A/B', true] });
+});
+
+test('editor facts fill classes, meshes and materials and carry their problems', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }),
+    editorFacts: { classes: { StaticMesh: 1 }, meshes: [{ asset: `${CRATE}/SM_Crate.SM_Crate` }], materials: [], problems: ['one thing'] } });
+  assert.deepEqual([r.classes, r.meshes.length, r.materials, r.problems.at(-1)], [{ StaticMesh: 1 }, 1, [], 'editor: one thing']);
+});
+
+// ---------- the CLI, end to end, with --snapshot-only and --no-editor: nothing launches
+
+const cli = (...args) => {
+  const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', windowsHide: true });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
+};
+
+test('CLI: --snapshot-only writes a before snapshot; --no-editor reads back landed content and exits 0', (t) => {
+  const p = project(t);
+  const runFile = join(p.root, 'run.json');
+  writeFileSync(runFile, JSON.stringify({ schema: 'agent-unreal-fab-driver-run@1', mode: 'execute', records: [GLB()] }));
+  const snap = join(p.root, 'out', 'before.json');
+  const s = cli('--project', p.uproject, '--snapshot-only', '--out', snap);
+  assert.equal(s.status, 0, s.stderr);
+  const before = JSON.parse(readFileSync(snap, 'utf8'));
+  assert.deepEqual([before.schema, before.files], [SNAPSHOT_SCHEMA, {}]);
+  noAbsolutePaths(before, p.root);
+
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const recordFile = join(p.root, 'out', 'record.json');
+  const r = cli('--project', p.uproject, '--install-record', runFile, '--before', snap, '--no-editor', '--out', recordFile);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([r.json.state, r.json.landedPaths, r.json.classes], ['landed', [`${CRATE}/SM_Crate`], null]);
+  assert.match(r.json.problems.join('\n'), /--no-editor/);
+  assert.deepEqual(JSON.parse(readFileSync(recordFile, 'utf8')), r.json);
+  noAbsolutePaths(r.json, p.root);
+});
+
+test('CLI: nothing-landed and not-inventoried exit 1; a single makeRecord file is accepted', (t) => {
+  const p = project(t);
+  const one = join(p.root, 'one.json');
+  writeFileSync(one, JSON.stringify(GLB()));
+  const snap = join(p.root, 'before.json');
+  assert.equal(cli('--project', p.uproject, '--snapshot-only', '--out', snap).status, 0);
+  const nothing = cli('--project', p.uproject, '--install-record', one, '--before', snap, '--no-editor');
+  assert.deepEqual([nothing.status, nothing.json.state], [1, 'nothing-landed']);
+  const blind = cli('--project', p.uproject, '--install-record', one, '--no-editor');
+  assert.deepEqual([blind.status, blind.json.state], [1, 'not-inventoried']);
+});
+
+test('CLI: usage errors exit 2 and launch nothing', (t) => {
+  const p = project(t);
+  const runFile = join(p.root, 'run.json');
+  writeFileSync(runFile, JSON.stringify({ schema: 'agent-unreal-fab-driver-run@1', records: [GLB()] }));
+  const two = join(p.root, 'two.json');
+  writeFileSync(two, JSON.stringify({ schema: 'agent-unreal-fab-driver-run@1', records: [GLB(), GLB()] }));
+  const none = join(p.root, 'none.json');
+  writeFileSync(none, JSON.stringify({ schema: 'agent-unreal-fab-driver-run@1', records: [makeRecord({ tool: 'SearchFabListings', args: {}, dryRun: true })] }));
+  const badBefore = join(p.root, 'bad-before.json');
+  writeFileSync(badBefore, JSON.stringify({ schema: SNAPSHOT_SCHEMA, takenAt: 'x', scope: {}, files: { 'C:/abs/A': { size: 1, mtimeMs: 1 } } }));
+  const cases = [
+    [[], /--project/],
+    [['--project', p.uproject, '--bogus'], /unknown argument/],
+    [['--project', p.uproject], /--install-record/],
+    [['--project', join(p.dir, 'Missing.uproject'), '--install-record', runFile], /no \.uproject/],
+    [['--project', p.uproject, '--snapshot-only'], /--snapshot-only needs --out/],
+    [['--project', p.uproject, '--snapshot-only', '--out', join(p.dir, 'Content', 'snap.json')], /inside the project's Content or Plugins/],
+    [['--project', p.uproject, '--install-record', join(p.root, 'missing.json')], /not readable JSON/],
+    [['--project', p.uproject, '--install-record', two], /2 InstallFabListing calls/],
+    [['--project', p.uproject, '--install-record', none], /no InstallFabListing call/],
+    [['--project', p.uproject, '--install-record', runFile, '--before', badBefore], /not a snapshot/],
+    [['--project', p.uproject, '--install-record', runFile, '--timeout', '0'], /--timeout/],
+  ];
+  for (const [args, pattern] of cases) {
+    const r = cli(...args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, pattern, args.join(' '));
+    assert.equal(r.stdout, '', 'no record on a usage error');
+  }
+  assert.equal(existsSync(join(p.dir, 'Content', 'snap.json')), false);
+  // Without --no-editor the editor step is checked up front, whether or not anything has landed yet.
+  const engine = mkdtempSync(join(tmpdir(), 'fab-readback-engine-'));
+  t.after(() => rmSync(engine, { recursive: true, force: true }));
+  mkdirSync(join(engine, 'Engine'));
+  for (const extra of [[], ['--engine', engine]]) {
+    for (const landed of [false, true]) {
+      if (landed) put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+      const r = cli('--project', p.uproject, '--install-record', runFile, ...extra);
+      assert.equal(r.status, 2, `${extra.join(' ')} landed=${landed}: ${r.stderr}`);
+      assert.match(r.stderr, extra.length ? /not found: .*UnrealEditor\.exe/ : /--engine/);
+      rmSync(join(p.dir, 'Content'), { recursive: true, force: true });
+    }
+  }
+});
+
+test('CLI: a checkout path with a space or comma is refused before any editor, which -ExecCmds would split', (t) => {
+  const p = project(t);
+  const runFile = join(p.root, 'run.json');
+  writeFileSync(runFile, JSON.stringify(GLB()));
+  for (const name of ['with space', 'with,comma']) {
+    const dir = join(p.root, name);
+    mkdirSync(dir);
+    for (const f of ['fab_readback.mjs', 'fab_readback.py', 'fab-readback-checks.mjs', 'fab-driver-plan.mjs', 'fab-driver-checks.mjs', 'receipt-sanitize.mjs']) {
+      copyFileSync(join(import.meta.dirname, f), join(dir, f));
+    }
+    // The engine folder exists but has no editor: the script-path refusal must come first, so nothing could be spawned.
+    const engine = join(p.root, 'engine');
+    mkdirSync(join(engine, 'Engine'), { recursive: true });
+    const r = spawnSync(process.execPath, [join(dir, 'fab_readback.mjs'), '--project', p.uproject, '--install-record', runFile, '--engine', engine],
+      { encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /the path of fab_readback\.py may not contain spaces or commas/);
+    // --no-editor launches nothing, so the path does not matter.
+    assert.equal(spawnSync(process.execPath, [join(dir, 'fab_readback.mjs'), '--project', p.uproject, '--install-record', runFile, '--no-editor'], { windowsHide: true }).status, 1);
+  }
+});
+
+// ---------- fab_readback.py under the system Python against a stand-in `unreal` module (the pattern of fab-driver.test.mjs): the
+// stand-in has an asset registry of the packages the test names, assets whose editor properties the test sets, and records console
+// commands and loaded paths. The real unreal_import_native.py and asset_probe.py are loaded by path, as in the editor.
+const ADAPTER = join(import.meta.dirname, 'fab_readback.py');
+const NATIVE = join(import.meta.dirname, '..', '..', '..', 'skills', 'unreal-import', 'scripts', 'unreal_import_native.py');
+const PROBE = join(import.meta.dirname, '..', 'editor_probes', 'asset_probe.py');
+const ADAPTER_HARNESS = String.raw`
+import json, os, runpy, sys, types
+cfg = json.loads(sys.argv[1])
+for k in [k for k in os.environ if k.upper().startswith("FAB_READBACK_")]:
+    del os.environ[k]
+os.environ.update(cfg["env"])
+console, logs, ticks, loaded, scanned = [], [], [], [], []
+class EnumBase:
+    def __init__(self, name): self.name = name
+class Obj:
+    def __init__(self, props): self._props = props
+    def get_editor_property(self, name):
+        if name not in self._props: raise AttributeError(name)
+        return self._props[name]
+class StaticMesh(Obj):
+    def __init__(self, path, props): Obj.__init__(self, props); self._path = path
+    def get_path_name(self): return self._path
+    def get_bounds(self): raise RuntimeError("no bounds in the stand-in")
+class Material(Obj): pass
+class MaterialInstanceConstant(Obj): pass
+class MaterialInterface(Obj): pass
+def make(spec):
+    kind, path = spec["class"], spec["package"] + "." + spec["asset"]
+    props = dict(spec.get("props", {}))
+    if kind == "StaticMesh":
+        props["nanite_settings"] = Obj({"enabled": spec.get("nanite", False)})
+        props["static_materials"] = []
+        return StaticMesh(path, props)
+    if kind == "Material":
+        props = {k: (EnumBase(v[5:]) if isinstance(v, str) and v.startswith("enum:") else v) for k, v in props.items()}
+        return Material(props)
+    if kind == "MaterialInstanceConstant":
+        props.setdefault("scalar_parameter_values", [])
+        props.setdefault("parent", None)
+        return MaterialInstanceConstant(props)
+    return Obj(props)
+class Name:
+    def __init__(self, n): self.asset_name = n
+class AssetData:
+    def __init__(self, spec):
+        self.package_name, self.asset_name = spec["package"], spec["asset"]
+        self.asset_class_path = Name(spec["class"])
+class Registry:
+    def scan_paths_synchronous(self, paths, force): scanned.append([list(paths), force])
+    def get_assets_by_path(self, folder, recursive=False):
+        return [AssetData(s) for s in cfg["assets"] if s["package"].rsplit("/", 1)[0] == folder]
+class AssetRegistryHelpers:
+    @staticmethod
+    def get_asset_registry(): return Registry()
+class EditorAssetLibrary:
+    @staticmethod
+    def load_asset(path):
+        loaded.append(path)
+        spec = next((s for s in cfg["assets"] if s["package"] + "." + s["asset"] == path), None)
+        return make(spec) if spec else None
+class SystemLibrary:
+    @staticmethod
+    def get_engine_version(): return "stand-in"
+    @staticmethod
+    def get_project_directory(): return cfg["project"]
+    @staticmethod
+    def execute_console_command(world, command): console.append(command)
+class StaticMeshEditorSubsystem:
+    def get_lod_count(self, mesh): return 0
+    def has_vertex_colors(self, mesh): return True
+    def get_num_uv_channels(self, mesh, lod): return 2
+    def get_number_verts(self, mesh, lod): return 24
+unreal = types.ModuleType("unreal")
+for c in (EnumBase, StaticMesh, Material, MaterialInstanceConstant, MaterialInterface, AssetRegistryHelpers, EditorAssetLibrary, SystemLibrary, StaticMeshEditorSubsystem):
+    setattr(unreal, c.__name__, c)
+unreal.get_editor_subsystem = lambda cls: cls()
+unreal.register_slate_post_tick_callback = lambda fn: ticks.append(fn) or len(ticks)
+unreal.unregister_slate_post_tick_callback = lambda handle: ticks.clear()
+unreal.log = unreal.log_warning = unreal.log_error = lambda m: logs.append(m)
+sys.modules["unreal"] = unreal
+runpy.run_path(cfg["script"], run_name="__main__")
+for _ in range(100):
+    if not ticks: break
+    ticks[0](0.5)
+path = cfg["env"]["FAB_READBACK_REPORT"]
+report = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else None
+print(json.dumps({"quit": "QUIT_EDITOR" in console, "tickLeft": bool(ticks), "loaded": loaded, "scanned": scanned, "report": report}))
+`;
+
+/** The system Python 3: python3, then python, each only when it runs Python 3 (as fab-driver.test.mjs). */
+const PYTHON = ['python3', 'python'].find((cmd) => {
+  const r = spawnSync(cmd, ['-I', '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0 && r.stdout.trim() === '3';
+}) ?? null;
+const NO_PYTHON = 'neither python3 nor python on the PATH runs Python 3: the fab_readback.py rules were not exercised';
+
+function runAdapter(request, { assets = [], env = {} } = {}) {
+  if (!PYTHON) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'fab-readback-adapter-'));
+  try {
+    const requestPath = join(dir, 'request.json');
+    if (request !== undefined) writeFileSync(requestPath, typeof request === 'string' ? request : JSON.stringify(request));
+    const cfg = { script: ADAPTER, project: dir, assets, env: { FAB_READBACK_REQUEST: requestPath, FAB_READBACK_REPORT: join(dir, 'out', 'report.json'), ...env } };
+    const result = spawnSync(PYTHON, ['-I', '-B', '-c', ADAPTER_HARNESS, JSON.stringify(cfg)], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PROBE_REPORT: join(dir, 'probe-report.json') } });
+    assert.equal(result.status, 0, result.stderr);
+    const out = JSON.parse(result.stdout.trim().split('\n').at(-1));
+    out.probeReportWritten = existsSync(join(dir, 'probe-report.json')) || existsSync(join(dir, 'Saved', 'probe-asset.json'));
+    return out;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const request = (packages, extra = {}) => ({ schema: 'agent-unreal-fab-readback-request@1', packages, nativeReadBack: NATIVE, assetProbe: PROBE, ...extra });
+const ASSETS = [
+  { package: `${CRATE}/SM_Crate`, asset: 'SM_Crate', class: 'StaticMesh', nanite: true, props: { allow_cpu_access: true } },
+  { package: `${CRATE}/M_Crate`, asset: 'M_Crate', class: 'Material', props: { blend_mode: 'enum:BLEND_OPAQUE', two_sided: false } },
+  { package: `${CRATE}/MI_Crate`, asset: 'MI_Crate', class: 'MaterialInstanceConstant', props: {} },
+  { package: `${CRATE}/T_Crate`, asset: 'T_Crate', class: 'Texture2D' },
+  { package: '/Game/Fab/Other/L_Demo', asset: 'L_Demo', class: 'World' },
+];
+
+test('adapter: classes from a rescanned registry, meshes from the importer\'s read_back, materials from asset_probe, then quit', (t) => {
+  const packages = [...ASSETS.map((a) => a.package), `${CRATE}/SM_Missing`];
+  // AGENT_ENGINE_IMPORT_REQUEST set: loading unreal_import_native.py must not run an import (it would open this missing file and raise).
+  const r = runAdapter(request(packages), { assets: ASSETS, env: { AGENT_ENGINE_IMPORT_REQUEST: join(tmpdir(), 'fab-readback-no-such-request.json') } });
+  if (!r) return t.skip(NO_PYTHON);
+  assert.deepEqual([r.quit, r.tickLeft, r.report.refused, r.report.error], [true, false, undefined, undefined]);
+  assert.deepEqual(r.scanned, [[['/Game/Fab/Other', CRATE], true]], 'the folders are rescanned, forced, before the registry is read');
+  assert.deepEqual(r.report.classes, { StaticMesh: 1, Material: 1, MaterialInstanceConstant: 1, Texture2D: 1, World: 1 });
+  assert.deepEqual(r.report.missing, [`${CRATE}/SM_Missing`]);
+  assert.deepEqual(r.loaded.sort(), [`${CRATE}/MI_Crate.MI_Crate`, `${CRATE}/M_Crate.M_Crate`, `${CRATE}/SM_Crate.SM_Crate`], 'textures and worlds are not loaded');
+  assert.deepEqual([r.report.nativeReadBack, r.report.assetProbe], [{ loaded: true }, { loaded: true }]);
+  // The mesh record is read_back's: its keys, its readFrom label and the stand-in's values.
+  const [mesh] = r.report.meshes;
+  assert.deepEqual(Object.keys(mesh).sort(), ['allowCpuAccess', 'asset', 'boundsCm', 'collisionTraceFlag', 'doubleSidedCollision', 'fullPrecisionUvs',
+    'hasVertexColors', 'materialSlots', 'naniteEnabled', 'node', 'readFrom', 'renamedFrom', 'requested', 'unreadable', 'uvChannels', 'vertices']);
+  assert.deepEqual([mesh.asset, mesh.readFrom, mesh.naniteEnabled, mesh.allowCpuAccess, mesh.vertices, mesh.uvChannels, mesh.boundsCm],
+    [`${CRATE}/SM_Crate.SM_Crate`, 'loaded-asset (fab read-back, separate editor session)', true, true, 24, 2, null]);
+  assert.match(mesh.unreadable.boundsCm, /no bounds in the stand-in/);
+  const byClass = Object.fromEntries(r.report.materials.map((m) => [m.class, m]));
+  assert.deepEqual([byClass.Material.blend_mode, byClass.Material.two_sided, byClass.Material.shading_model], ['BLEND_OPAQUE', false, 'unavailable']);
+  assert.deepEqual([byClass.MaterialInstanceConstant.parent, byClass.MaterialInstanceConstant.scalar_parameters], [null, {}]);
+  assert.equal(r.probeReportWritten, false, 'loading asset_probe.py ran no probe');
+  assert.match(r.report.problems.join('\n'), /1 landed package\(s\) are not in the asset registry/);
+});
+
+test('adapter: the mesh facts come from the module at the request\'s path, not from a copy', (t) => {
+  if (!PYTHON) return t.skip(NO_PYTHON);
+  const dir = mkdtempSync(join(tmpdir(), 'fab-readback-sentinel-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sentinel = join(dir, 'sentinel_native.py');
+  writeFileSync(sentinel, 'def read_back(mesh, requested, node, renamed_from, read_from):\n    return {"sentinel": True, "asset": mesh.get_path_name(), "args": [requested, node, renamed_from, read_from]}\n');
+  const r = runAdapter(request([`${CRATE}/SM_Crate`], { nativeReadBack: sentinel }), { assets: ASSETS });
+  assert.deepEqual(r.report.meshes, [{ sentinel: true, asset: `${CRATE}/SM_Crate.SM_Crate`, args: [null, null, null, 'loaded-asset (fab read-back, separate editor session)'] }]);
+  const broken = runAdapter(request([`${CRATE}/SM_Crate`], { nativeReadBack: join(dir, 'missing.py') }), { assets: ASSETS });
+  assert.deepEqual([broken.report.nativeReadBack.loaded, broken.report.meshes, broken.report.classes, broken.quit], [false, [], { StaticMesh: 1 }, true]);
+  assert.match(broken.report.problems.join('\n'), /could not load missing\.py/);
+});
+
+test('adapter: an unreadable or invalid request is refused with a report, nothing is scanned and the editor quits', (t) => {
+  const missing = runAdapter(undefined);
+  if (!missing) return t.skip(NO_PYTHON);
+  const refused = (r, pattern, label) => {
+    assert.match(r.report.refused ?? '', pattern, label);
+    assert.deepEqual([r.quit, r.scanned, r.loaded, r.tickLeft], [true, [], [], false], label);
+  };
+  refused(missing, /no readable request/, 'no file');
+  refused(runAdapter('{not json'), /no readable request/, 'not JSON');
+  refused(runAdapter('[]'), /not a fab read-back request/, 'a list');
+  refused(runAdapter(request([])), /names no packages/, 'no packages');
+  for (const bad of ['/Game/../x', 'C:/abs/SM', '/Engine/X', '/Game/A.B', '/Game//A']) refused(runAdapter(request([bad])), /not a \/Game package path/, bad);
+  refused(runAdapter(request(['/Game/A/B'], { nativeReadBack: '' })), /no nativeReadBack path/, 'no native path');
+});
