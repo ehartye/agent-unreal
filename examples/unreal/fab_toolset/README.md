@@ -29,6 +29,8 @@ Details are in [`fab-toolset-probe-receipt.json`](fab-toolset-probe-receipt.json
 | `fab_readback.mjs` | Node entry point | Read back what an install landed, optionally record it in the ledger |
 | `fab-ledger.mjs` | Node, file system | The provenance ledger: strict parser, canonical writer, entry builder, merge |
 | `fab_readback_proof.mjs` | Node runner | Native rehearsal of the read-back and ledger with engine sample content, receipt |
+| `fab-audit-checks.mjs` | Node, file system and git | The licence audit: Fab content inventory, ledger coverage, git tracking, repository visibility, licence classes, copyleft scan, findings |
+| `fab_audit.mjs` | Node entry point | Audit one project's Fab content for licence compliance; read-only |
 
 - [documented] Fab's 5.8 toolset is a plain `FToolset`, not a reflected toolset class
   (`Engine/Plugins/Fab/Source/Fab/Private/FabToolset.h:36`). So `get_toolset_json_schema(<class>)` cannot name it, and the
@@ -425,6 +427,7 @@ Which tool supplies which field (paths under `Engine/Plugins/Fab/Source/Fab/Priv
   `null`. Likewise `entitledLicenses` needs a `SearchFabMyLibrary` call whose results include the listing.
 - [general] For the licence audit, reuse the parser instead of reading the JSON by hand: `parseLedger(text)` (pure) or
   `readLedger(path)` from `fab-ledger.mjs` return the canonical entries or throw `LedgerError` with a reason.
+  `fab_audit.mjs` does that; see [Licence audit](#licence-audit).
 
 ### Regenerated projects
 
@@ -491,6 +494,152 @@ is one build from the matching changelist, without checking the binaries (`engin
   packs, plugins), timing against a running download, and a signed-in `GetFabListingDetails`. A read-back of a real
   signed-in install is the owner's to run.
 
+## Licence audit
+
+`fab_audit.mjs` reads a project and its ledger and reports, per Fab listing, under which licence the content is held,
+whether git tracks it and whether the repository is public. It flags the combinations that need a decision. It is a
+checklist, not legal advice: it cites Epic's documents and leaves the reading of them to you.
+
+```sh
+node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproject> [--ledger <path>] \
+  [--visibility public|private|detect] [--credits <path>]
+```
+
+- [general] `--project` is a folder holding exactly one `.uproject`, or the `.uproject` itself. `--ledger` defaults to
+  `<ProjectDir>/FabLedger.json`. `--credits` defaults to the first of `CREDITS.md`, `CREDITS.txt`, `CREDITS`,
+  `ATTRIBUTION.md`, `ATTRIBUTION.txt` at the project root (any case).
+- [general] It prints one JSON document (`agent-unreal-fab-audit@1`) to stdout and a one-line summary to stderr. It writes
+  nothing anywhere. The output holds no absolute path: the project is named by its folder name, the ledger and credits
+  files by their project-relative name, or by their file name when they are outside the project.
+- [general] Exit codes: `0` no error finding (warnings and info allowed); `1` at least one error finding; `2` a usage error
+  or refusal, with nothing on stdout. Refusals are an unknown, repeated or empty argument, a missing project, a folder with
+  no `.uproject` or several, a `--visibility` other than the three values, a `--ledger` that is a folder or not a file, and
+  a `--credits` that is not a file.
+- [general] Output fields: `project`, `uproject`, `ledger` (`location` `project` or `outside-project`, `name`, `exists`,
+  `entries`, `error`), `git` (`state` `tracked`, `not-a-checkout` or `unavailable`), `visibility`, `credits.file`, `content`
+  (one row per root: `root`, `category`, `files`, `trackedFiles`, `untrackedFiles`, the ledger `entries` covering it),
+  `entries` (per ledger entry: `key` `listingId:assetFormat`, `title`, `licence`, `aiTrainingForbidden`, `present`,
+  `files`, `trackedFiles`), `copyleft`, `findings` (sorted by severity, then code, then subject), `summary`, `exitCode`.
+  Tracked counts are `null` when git could not be run.
+
+### What counts as Fab content
+
+- [general] Every file of any extension under `Content/<fab>`, grouped by the landing roots of
+  [Landing roots](#landing-roots) (`/Game/Fab/<Name>`, `/Game/Fab/Megascans`, `/Game/Fab/Materials`,
+  `/Game/Fab/MetaHuman`; a file directly in `Content/Fab` groups under `/Game/Fab`). `Content/A/B.ext` is the package
+  `/Game/A/B`.
+- [general] Every file under `Plugins/<marketplace>/<X>/`, grouped by `Plugins/Marketplace/<X>`.
+- [general] Each ledger landed path outside those two, inspected where it points: `/Game/X` is the folder `Content/X` or
+  the file `Content/X.uasset` or `.umap`; `Plugins/...` is that folder. An asset pack outside `/Game/Fab` is therefore only
+  seen through the ledger. `Engine/Plugins/...` is outside the project and not inspected.
+- [general] Folder names compare with ASCII case folding, as the engine compares package paths, so `Content/fab` is the Fab
+  root too. Links and junctions are not followed.
+- [general] A file is covered by a ledger entry when its package path (or plugin path) equals one of the entry's landed
+  paths or lies under it. Coverage is one way: a landed path under the file does not count. The shared
+  `/Game/Fab/Materials` folder of Megascans is covered only where an entry lists it.
+
+### Git and visibility
+
+- [general] Tracked means listed by `git ls-files` run in the project folder (which may be a subfolder of the repository),
+  so staged files count. Outside a work tree nothing is tracked (`NOT_A_CHECKOUT`). When git cannot be run, tracking is
+  unknown (`GIT_UNAVAILABLE`) and no finding that depends on it is raised.
+- [general] Visibility is `{ value, method, detail }`, value `public`, `private`, `internal` or `unknown`:
+  - `declared`: `--visibility public` or `private`, taken as given; nothing is detected.
+  - `detect` (the default): not a checkout, or no remote whose host is exactly `github.com` (`https://github.com/...`,
+    `git@github.com:...`, `ssh://git@github.com/...`), gives `unknown` without running anything else.
+  - `gh`: with a `github.com` remote, `gh repo view --json visibility` in the project folder (15 s timeout, no prompts).
+    `PUBLIC`, `PRIVATE` and `INTERNAL` map to their values. No `gh`, a failure or a timeout gives `unknown` with a
+    one-line reason. This is the audit's only network use.
+- [general] `internal` and `unknown` are both undecided for the public-repository rule. Pass `--visibility` to decide.
+
+### Licence classes
+
+| class | from entitlement slugs (held) | from offered display names | group |
+| --- | --- | --- | --- |
+| `standard` | `personal`, `professional` | `Personal`, `Professional` | restricted |
+| `legacy` | `legacy-uem` | - | restricted |
+| `reference-only` | `uefn-reference-only` | - | restricted |
+| `cc-by` | `cc-by` | `CC-BY` | permissive |
+| `cc0` | `cc-0` | `CC0` | permissive |
+| `unknown` | any other slug | any other name, or a mix of classes | - |
+
+- [documented] The slugs are the Fab toolset's own (`Engine/Plugins/Fab/Source/Fab/Private/FabToolset.cpp:398`, `:543`).
+  `FabCatalogTypes.h:184` in the same folder names the display names `Personal`, `Professional` and `CC-BY`; `CC0` is the
+  audit's own mapping for the CC0 licence.
+- [general] Basis `entitled`, preferred: the ledger's `entitledLicenses` (what you hold) holds at least one slug. Any
+  `cc-0` gives `cc0`; else any `cc-by` gives `cc-by`, since a CC BY licence lets you share under it; else any unknown slug
+  gives `unknown`; else the restricted class, citing `legacy` before `standard` before `reference-only`.
+- [general] Basis `offered`: no entitlement is recorded, so the listing's offered `licenses` are used. Names compare
+  case-insensitively, ignoring spaces, hyphens and underscores. The class is decided only when every offered licence is in
+  one class (all restricted kinds count as one family). A mix, such as Personal and CC-BY, or a name the audit does not know,
+  is `unknown`: which licence you hold is not recorded. Run `SearchFabMyLibrary` in the install run.
+- [general] Basis `none`: the entry records no licence, so the class is `unknown`.
+
+### Findings
+
+| code | severity | when |
+| --- | --- | --- |
+| `FAB_RESTRICTED_PUBLIC` | error | restricted content, at least one covered file tracked, visibility `public` |
+| `FAB_UNDECIDED_PUBLIC` | error | tracked files in a public repository whose licence is undecided: unledgered files, or an entry of class `unknown` |
+| `FAB_CCBY_UNATTRIBUTED` | error when tracked in a public repository, else warning | a `cc-by` entry no credits line attributes |
+| `LEDGER_UNREADABLE` | error | the ledger is malformed or cannot be read; the audit continues with every file unledgered |
+| `FAB_VISIBILITY_UNDECIDED` | warning | tracked restricted, unknown or unledgered content and visibility `unknown` or `internal` |
+| `FAB_UNLEDGERED` | warning | per root, files covered by no ledger entry (provenance unknown) |
+| `FAB_LICENCE_UNKNOWN` | warning | per entry of class `unknown`, with its basis and why |
+| `FAB_NOAI` | warning | `aiTrainingForbidden` is `true` |
+| `FAB_COPYLEFT` | warning | a copyleft file in a project that holds restricted, unknown or unledgered Fab content |
+| `GIT_UNAVAILABLE` | warning | git could not be run |
+| `FAB_NOAI_UNKNOWN` | info | `aiTrainingForbidden` is `null`: not reported, which is not the same as `false` |
+| `LEDGER_MISSING` | info | no ledger file |
+| `LEDGER_PATH_ABSENT` | info | a landed path with nothing on disk |
+| `LEDGER_OUTSIDE_PROJECT` | info | an `Engine/Plugins/...` landed path, not inspected |
+| `NOT_A_CHECKOUT` | info | the project is not in a git work tree |
+
+- [general] Licence findings are raised only for entries whose content is in the project. An entry with nothing on disk
+  gets `LEDGER_PATH_ABSENT` and nothing else.
+- [documented] `FAB_RESTRICTED_PUBLIC`: Fab EULA section 5(a) limits sharing Content on its own to collaborators, for
+  example through a private repository. A public repository makes it available to anyone, so the audit treats it as
+  beyond that limit; it does not claim the EULA names public repositories. Legacy content cites the Epic Content License, section 4.
+- [documented] `FAB_NOAI`: the Fab EULA bars using such content as datasets, development or training inputs for Generative
+  AI Programs (section 6, General Restrictions (vii); the term is defined in section 16(l)). The Fab Terms of Service,
+  section 3.4, also bar using the Services to train machine learning.
+- [documented] `FAB_COPYLEFT` cites Fab EULA section 6(a) and asks you to check the file against it; the audit does not
+  interpret that section.
+
+### Attribution (CC BY)
+
+- [general] An entry is attributed when some line of the credits file contains its `listingId` verbatim. No credits file
+  means every `cc-by` entry is unattributed.
+- [documented] Write that line to carry the title, the creator, "CC BY 4.0" with a link to the licence, and the listing's
+  `fabUrl`, as CC BY 4.0 section 3(a)(1) asks. The audit checks only the `listingId`.
+
+### Copyleft detection and its limits
+
+- [general] The audit walks the whole project without following links. It skips the top-level `Saved`, `Intermediate`,
+  `Binaries` and `DerivedDataCache` folders and every `.git` and `node_modules` folder.
+- [general] Licence files are files named `LICENSE*`, `LICENCE*` or `COPYING*` (for example `COPYING.LESSER`,
+  `LICENSE.txt`, `LICENSE-GPL`). The audit reads up to 64 KiB of each and flags a GNU GPL, LGPL or AGPL title,
+  `Attribution-ShareAlike`, or `CC BY-SA`.
+- [general] SPDX: files ending `.h .hpp .c .cc .cpp .cs .py .js .mjs .ts .uplugin .ini .md .txt`, at most 1 MiB. The audit
+  reads the first 8 KiB and flags an `SPDX-License-Identifier:` whose expression names a `GPL-`, `LGPL-`, `AGPL-` or
+  `CC-BY-SA-` identifier. The expression is reported as written.
+- [general] Limits: binary assets are not read. Dependencies outside the project tree are not seen. An expression with
+  `OR` is reported, not resolved. Whether dynamic linking keeps an LGPL library apart from the content is not decided.
+
+### What the audit does not decide
+
+- [general] It does not decide whether a use is allowed. It does not read the licence text, check the conditions that
+  separate the Personal and Professional tiers, or check what a build or package ships. History is out of scope: content once
+  committed and later removed is still in the repository. Only the `listingId` of a credits line is checked.
+- [general] It trusts the ledger. Content imported by hand, or installed without `--ledger`, shows only as unledgered.
+
+### Citations
+
+- Fab Standard License (EULA): https://www.fab.com/eula
+- Fab Terms of Service: https://www.fab.com/terms-of-service
+- Epic Content License (legacy Unreal Engine Marketplace): https://www.unrealengine.com/en-US/eula/content
+- Licenses and pricing in Fab: https://dev.epicgames.com/documentation/en-us/fab/licenses-and-pricing-in-fab
+
 ## The probe allowlist
 
 - [general] The native probe may call only `SearchFabListings` (`PROBE_ALLOWLIST`). `buildProbePlan` refuses every other
@@ -549,7 +698,9 @@ before snapshot in the output of an install plan and not of a read-only one. `fa
 roots and states, the read-back CLI with `--no-editor` end to end into the ledger (a driver run built by the CLI's own
 functions, placeholder files landing, a repeat that leaves the ledger byte-identical), its refusals, `fab_readback.py` under
 the system Python against a stand-in `unreal` module, and the committed rehearsal receipt. `fab-ledger.test.mjs` covers the
-ledger format, merge and refusals. `receipt-sanitize.test.mjs` checks the shared sanitiser. All of them run as part of
+ledger format, merge and refusals. `fab-audit.test.mjs` runs the licence audit on synthetic projects in throwaway git
+repositories (placeholder files, ledgers built by `fab-ledger.mjs`, copyleft markers written at run time) through the CLI and
+its exported functions; it never asks `gh` about a real repository. `receipt-sanitize.test.mjs` checks the shared sanitiser. All of them run as part of
 `node scripts/check.mjs`.
 
 ## Not covered
@@ -559,7 +710,8 @@ ledger format, merge and refusals. `receipt-sanitize.test.mjs` checks the shared
   script), which is for the owner to run with a signed-in account; the timeout path of `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which
   no native run has hit; the MCP route
   (`ModelContextProtocol` plugin), which `decodeResult` also accepts but the probe did not use; Linux and Mac; a
-  source-built engine.
+  source-built engine. The licence audit has run only on synthetic fixtures, never on a project with real Fab installs, and
+  its `gh` visibility lookup has not been exercised against a real repository.
 
 See [`build_matrix/README.md`](build_matrix/README.md) for whether enabling Fab with or without ToolsetRegistry breaks a C++
 project build.
