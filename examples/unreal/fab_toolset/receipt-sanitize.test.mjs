@@ -13,8 +13,10 @@ test('sanitize replaces given paths in both slash styles and any remaining home 
   const out = sanitize(line, [['C:\\Users\\<user>\\AppData\\Local\\Temp\\fab-build-matrix-a-1', '<project>'], ['C:/Program Files/Epic Games/UE_5.8', '<engine>'],
     ['C:\\Users\\<user>\\AppData\\Local\\Temp\\', '<tmp>']]);
   assert.equal(out, '<project>\\FabMatrix.uproject and <tmp>/x and <engine>\\Engine');
-  assert.equal(sanitize('Log file: C:\\Users\\<user>\\AppData\\Local\\UnrealBuildTool\\Log.txt'), 'Log file: <home>\\AppData\\Local\\UnrealBuildTool\\Log.txt');
-  assert.equal(sanitize('D:/Users/<user> y'), '<home> y');
+  assert.equal(sanitize(`Log file: ${win('C', 'Users', 'someone', 'AppData', 'Local', 'UnrealBuildTool', 'Log.txt')}`), 'Log file: <home>\\AppData\\Local\\UnrealBuildTool\\Log.txt');
+  // The name is the whole segment, up to the next separator or quote: a space does not end it, so a word after it goes too.
+  assert.equal(sanitize(`${['D:', 'Users', 'someone'].join('/')} y`), '<home>');
+  assert.equal(sanitize(`"${['D:', 'Users', 'someone'].join('/')}" y`), '"<home>" y');
   assert.equal(sanitize(undefined), '');
 });
 
@@ -41,9 +43,43 @@ test('sanitize catches every home-path form: any case, mixed or JSON-escaped sla
     [`see ${posix('Users', 'other', 'x')}`, 'see <home>/x'],
     [`file://${posix('home', 'other')}`, 'file:<home>'],
   ]) assert.equal(sanitize(text), want, text);
-  // Not a home folder: a "home" or "Users" folder deeper in some other path, and placeholders on a second pass.
+  // Not a home folder: a "home" or "Users" folder deeper in some other path (JSON-escaped too), and placeholders on a second pass.
   assert.equal(sanitize('C:/Engine/home/x and Content/Users/y'), 'C:/Engine/home/x and Content/Users/y');
+  for (const text of [['C:', 'Engine', 'Users', 'y'].join(B + B), ['a', 'Users', 'b'].join(B + B), 'x/home/y', 'Content%2FUsers%2Fy']) assert.equal(sanitize(text), text, text);
   assert.equal(sanitize(sanitize(`${home}${B}a`)), '<home>\\a');
+});
+
+test('sanitize finds other users\' home folders behind mounts, UNC shares, names with spaces, escaped slashes, double encoding and the old Windows folder', () => {
+  const name = 'bob';
+  for (const [text, want] of [
+    // Git Bash, WSL and Cygwin drive mounts.
+    [posix('c', 'Users', name, 'x'), '<home>/x'],
+    [posix('mnt', 'c', 'Users', name, 'x'), '<home>/x'],
+    [posix('cygdrive', 'C', 'Users', name), '<home>'],
+    // UNC shares, either slash, with or without a share folder before the home parent; an admin share.
+    [`${B + B}server${B}Users${B}${name}${B}x`, `<home>${B}x`],
+    [`//server/Users/${name}/x`, '<home>/x'],
+    [`//server/share/home/${name}`, '<home>'],
+    [`${B + B}server${B}C$${B}Users${B}${name}${B}x`, `${B + B}server${B}<home>${B}x`],
+    // A name with a space: the whole segment goes, up to the next separator or quote.
+    [`${win('C', 'Users', 'Bob Smith', 'x')}`, `<home>${B}x`],
+    [`"${win('C', 'Users', 'Bob Smith')}"`, '"<home>"'],
+    [`${posix('home', 'Bob Smith', 'x')}`, '<home>/x'],
+    [`${win('C', 'Users', 'Bob%20Smith', 'x')}`, `<home>${B}x`],
+    // JSON-escaped forward slashes.
+    [`${B}/Users${B}/${name}${B}/x`, `<home>${B}/x`],
+    [`C:${B}/Users${B}/${name}`, '<home>'],
+    // Percent-encoded twice (and three times).
+    [`C%253A%255CUsers%255C${name}%255Cx`, '<home>%255Cx'],
+    [`C%25253A%25252FUsers%25252F${name}`, '<home>'],
+    [`%252Fhome%252F${name}%252Fx`, '<home>%252Fx'],
+    // The pre-Vista home parent, spelled out or encoded.
+    [win('C', 'Documents and Settings', name, 'x'), `<home>${B}x`],
+    [`C:/Documents%20and%20Settings/${name}/x`, '<home>/x'],
+  ]) {
+    assert.equal(sanitize(text), want, text);
+    assert.deepEqual(machineTermsIn(sanitize(text), [name, 'Smith']), [], `${text}: no name left`);
+  }
 });
 
 test('ascii keeps printable ASCII and marks everything else', () => {

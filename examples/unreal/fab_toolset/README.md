@@ -64,8 +64,9 @@ The stamp and its digest are an integrity and consistency check, not an authenti
 plan file can compute them. So the adapter re-validates the rules above itself, independently of what the plan says about
 itself. The Node checks enforce the same rules before a plan exists. `fab-driver.test.mjs` runs `fab_driver.py` under the
 system Python against a stand-in `unreal` module that only records calls, and checks each refusal and the lifecycle below.
-The stand-in tests skip, and say so, where no `python` is on the PATH. No committed receipt exercises these refusals inside
-the editor.
+The tests look for `python3` first (the POSIX name; GitHub's ubuntu-latest images ship it), then `python` (the usual Windows
+name), and use the first that runs Python 3, so a Windows Store alias stub is passed over. They skip, and say so, only where
+neither does. No committed receipt exercises these refusals inside the editor.
 
 - [general] The adapter always writes its report and, unless the editor must stay open, always quits the editor: on a refused
   or unreadable plan, on any exception, and after the last call.
@@ -114,14 +115,22 @@ From Git Bash, set `MSYS_NO_PATHCONV=1` first.
 - [general] Without `--execute` it is a dry run. It prints `{ mode: "dry-run", launched: false, calls, wouldInstall,
   suppressed, refused }` and needs no engine or project. Exit 0, or 2 when a request is refused.
 - [general] It refuses, exits 2 and writes nothing when `--report` or `--logs` points at the project's `.uproject` (or, for
-  `--report`, any `.uproject` file), or inside the project's `Content`, `Config`, `Source` or `Plugins` folder, or when
-  `--report` names an existing file that is not an earlier output of this driver, or `--logs` names an existing file.
+  `--report`, any `.uproject` file), at the project folder itself (`--logs`), or inside the project's `Content`, `Config`,
+  `Source` or `Plugins` folder, or when `--report` names an existing file that is not an earlier output of this driver, or
+  `--logs` names an existing file. Containment is judged on where the path really goes: the deepest existing part of both
+  paths is resolved with `fs.realpathSync.native`, which follows links and junctions and expands 8.3 short names. Paths
+  compare ignoring case on Windows. A path in a form that hides where it goes is refused before anything reads it: a
+  `\\?\` or `\\.\` path, any UNC path (`\\server\...` or `//server/...`), a `:` beyond the drive letter (an alternate data
+  stream such as `P.uproject:x`), and a name ending in `.` or a space anywhere in the path (Windows drops them).
 - [general] With `--execute` it refuses, exits 2 and launches nothing in each of these cases:
   - a request fails validation;
   - the project's `.uproject` does not enable `PythonScriptPlugin` and `ToolsetRegistry` for the Win64 editor, or disables
     `Fab`. Both plugins are off by default. Only a literal `"Enabled": true` counts. A platform or target allow list that
-    leaves out `Win64` or `Editor`, or a deny list that names them, counts as disabled. A plugin listed twice is refused as
-    ambiguous. The driver only reads the `.uproject` and never edits it; add the plugins yourself;
+    leaves out `Win64` or `Editor`, or a deny list that names them, counts as disabled. Field names and platform names
+    compare ignoring case, as the engine's reader and `FString ==` do; target names compare exactly, as the engine parses them.
+    A project with `"DisableEnginePluginsByDefault": true` (or any value but false or 0) must list `Fab` as enabled too,
+    since the engine then turns default-on engine plugins off. A plugin listed twice is refused as ambiguous. The driver
+    only reads the `.uproject` and never edits it; add the plugins yourself;
   - the engine is not where `--engine` says;
   - the path of `fab_driver.py` contains a space or a comma, which `-ExecCmds` would split. Keep the plugin checkout on a
     path without either.
@@ -133,7 +142,8 @@ From Git Bash, set `MSYS_NO_PATHCONV=1` first.
 - [general] Exit 0 only when every record's state is `ok` and the editor exited 0. Every other state exits 1 by design, and
   the record says which: `install-started`, `already-in-progress`, `choose-file`, `sign-in-browser-opened`, an engine error
   or `incomplete` after a timeout. A run that timed out, an editor that failed to start, and an editor that exited
-  non-zero also exit 1, even when every record is `ok`.
+  non-zero also exit 1, even when every record is `ok`. So does an adapter report that carries `refused` or `error` at
+  all, even empty.
 - [general] The output (stdout and `--report`) holds absolute paths and the full results, seller-written text included. Do
   not commit it.
 - [general] Editor lifecycle. The adapter quits the editor after the report and the driver waits for the exit, unless an
@@ -215,7 +225,10 @@ not commit them. The receipt keeps:
 
 - the state and the page structure (`resultCount`, `listingIds`, `hasNextCursor`, `listingTypes`);
 - the cursor as `{ present, length }` and the chain proof (whether page 2 sent page 1's `nextCursor`, never the cursor or a hash of it);
-- placeholders (`<engine>`, `<project>`, `<repo>`, `<logs>`, `<tmp>`) in place of machine paths.
+- placeholders (`<engine>`, `<project>`, `<repo>`, `<logs>`, `<tmp>`) in place of machine paths, and `<home>` for any other
+  user's home folder the sanitiser finds: drive paths (`Users`, `Documents and Settings`, admin shares), UNC paths, POSIX
+  homes and the `/c/`, `/mnt/c/` and `/cygdrive/c/` mounts, with any separators, percent-encoded once or more. The name
+  is the whole path segment, spaces included.
 
 Every string in the receipt is sanitised and made ASCII. The runner refuses to write a receipt that contains any title,
 seller name, description or URL from the raw pages, or a machine-specific term. AC2 also needs page 1 to hold at least one

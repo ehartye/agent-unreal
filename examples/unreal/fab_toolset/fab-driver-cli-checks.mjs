@@ -81,20 +81,37 @@ const PLATFORM = 'Win64';
 const TARGET = 'Editor';
 
 /**
+ * A field of a .uproject object found the way the engine finds it: the first key equal to `name` ignoring case
+ * (Engine/Source/Runtime/Projects/Private/RapidJsonPluginLoading.cpp:15 FindMemberCaseInsensitive, used by every TryGet*Field
+ * there). undefined when there is none.
+ */
+const field = (object, name) => {
+  if (object === null || typeof object !== 'object') return undefined;
+  const key = Object.keys(object).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : object[key];
+};
+
+/**
  * Whether a .uproject plugin entry turns its plugin on for the Win64 editor, the way FPluginReferenceDescriptor reads it
  * (Runtime/Projects/Private/PluginReferenceDescriptor.cpp: IsEnabledForPlatform, IsEnabledForTarget, and the deprecated list
- * names it still falls back to). Only a literal `"Enabled": true` counts; a platform or target allow list without Win64 / Editor,
- * HasExplicitPlatforms with no Win64, or a deny list naming them, turns it off. { enabled, why }.
+ * names it still falls back to). Field names compare ignoring case, as the engine's reader does. Only a literal `"Enabled": true`
+ * counts; a platform or target allow list without Win64 / Editor, HasExplicitPlatforms with no Win64, or a deny list naming them,
+ * turns it off. Platform names compare ignoring case: the lists are TArray<FString> and Contains uses FString ==, which ignores
+ * case (PluginReferenceDescriptor.cpp:50 and :56; Core/Public/Containers/UnrealString.h.inl:912 UEOpEquals, Equals with
+ * ESearchCase::IgnoreCase). Target names compare exactly: the engine parses them with a case-sensitive Strcmp
+ * (Core/Private/GenericPlatform/GenericPlatformMisc.cpp:359 LexTryParseString). { enabled, why }.
  */
 export function pluginEntryEnabled(entry) {
-  if (entry?.Enabled !== true) return { enabled: false, why: `"Enabled" is ${JSON.stringify(entry?.Enabled ?? null)}, not true` };
+  const enabled = field(entry, 'Enabled');
+  if (enabled !== true) return { enabled: false, why: `"Enabled" is ${JSON.stringify(enabled ?? null)}, not true` };
   const list = (name, legacy) => {
-    const v = Array.isArray(entry[name]) ? entry[name] : Array.isArray(entry[legacy]) ? entry[legacy] : [];
+    const v = Array.isArray(field(entry, name)) ? field(entry, name) : Array.isArray(field(entry, legacy)) ? field(entry, legacy) : [];
     return v.filter((x) => typeof x === 'string');
   };
-  const platformAllow = list('PlatformAllowList', 'WhitelistPlatforms');
-  if ((entry.HasExplicitPlatforms === true || platformAllow.length) && !platformAllow.includes(PLATFORM)) return { enabled: false, why: `its platform allow list leaves out ${PLATFORM}` };
-  if (list('PlatformDenyList', 'BlacklistPlatforms').includes(PLATFORM)) return { enabled: false, why: `its platform deny list names ${PLATFORM}` };
+  const names = (l) => l.map((x) => x.toLowerCase());
+  const platformAllow = names(list('PlatformAllowList', 'WhitelistPlatforms'));
+  if ((field(entry, 'HasExplicitPlatforms') === true || platformAllow.length) && !platformAllow.includes(PLATFORM.toLowerCase())) return { enabled: false, why: `its platform allow list leaves out ${PLATFORM}` };
+  if (names(list('PlatformDenyList', 'BlacklistPlatforms')).includes(PLATFORM.toLowerCase())) return { enabled: false, why: `its platform deny list names ${PLATFORM}` };
   const targetAllow = list('TargetAllowList', 'WhitelistTargets');
   if (targetAllow.length && !targetAllow.includes(TARGET)) return { enabled: false, why: `its target allow list leaves out ${TARGET}` };
   if (list('TargetDenyList', 'BlacklistTargets').includes(TARGET)) return { enabled: false, why: `its target deny list names ${TARGET}` };
@@ -102,19 +119,32 @@ export function pluginEntryEnabled(entry) {
 }
 
 /**
+ * Whether the project turns engine plugins that are enabled by default (Fab among them) off unless it lists them: the
+ * DisableEnginePluginsByDefault field (Runtime/Projects/Private/ProjectDescriptor.cpp:129; PluginManager.cpp:1728 and :1748, and
+ * FPlugin::IsEnabledByDefault at :421-425). The engine reads it with TryGetBoolField (RapidJsonPluginLoading.cpp:35): key ignoring
+ * case, and a number or a string counts as a boolean too. Fails closed: anything but absent, false or 0 counts as set.
+ */
+export function disablesEnginePluginsByDefault(project) {
+  const v = field(project, 'DisableEnginePluginsByDefault');
+  return !(v === undefined || v === null || v === false || v === 0);
+}
+
+/**
  * The project precondition, from the text of the caller's .uproject (never edited): it must parse, enable PythonScriptPlugin and
  * ToolsetRegistry explicitly (both off by default) and not disable Fab (on by default) for the Win64 editor (pluginEntryEnabled).
- * Plugin names compare ignoring case, as the engine does; a plugin listed twice is refused as ambiguous.
+ * A project with DisableEnginePluginsByDefault (disablesEnginePluginsByDefault) must enable Fab explicitly as well.
+ * Plugin names and field names compare ignoring case, as the engine does; a plugin listed twice is refused as ambiguous.
  * { ok, errors, plugins: { name: enabled } }.
  */
 export function checkProject(uprojectText) {
   let project;
   try { project = JSON.parse(String(uprojectText ?? '').replace(/^\uFEFF/, '')); } catch { return { ok: false, errors: ['the .uproject is not JSON'], plugins: {} }; }
   if (project === null || typeof project !== 'object' || Array.isArray(project)) return { ok: false, errors: ['the .uproject is not a JSON object'], plugins: {} };
-  const entries = Array.isArray(project.Plugins) ? project.Plugins : [];
+  const listed = field(project, 'Plugins');
+  const entries = Array.isArray(listed) ? listed : [];
   const errors = [];
   const find = (name) => {
-    const hits = entries.filter((p) => p && typeof p.Name === 'string' && p.Name.toLowerCase() === name.toLowerCase());
+    const hits = entries.filter((p) => typeof field(p, 'Name') === 'string' && field(p, 'Name').toLowerCase() === name.toLowerCase());
     if (hits.length > 1) errors.push(`the project lists ${name} ${hits.length} times; which entry applies is ambiguous, so keep one`);
     return hits;
   };
@@ -127,9 +157,11 @@ export function checkProject(uprojectText) {
     else if (!hits.length) errors.push(`the project does not enable ${name}; add { "Name": "${name}", "Enabled": true } to its Plugins (this driver never edits your .uproject)`);
   }
   const fab = find('Fab');
-  const fabState = fab.length === 1 ? pluginEntryEnabled(fab[0]) : { enabled: fab.length === 0, why: null };
+  const explicitOnly = disablesEnginePluginsByDefault(project);
+  const fabState = fab.length === 1 ? pluginEntryEnabled(fab[0]) : { enabled: fab.length === 0 && !explicitOnly, why: null };
   plugins.Fab = fabState.enabled;
   if (fab.length === 1 && !fabState.enabled) errors.push(`the project disables Fab (${fabState.why}); Fab must be enabled for its toolset to exist`);
+  else if (!fab.length && explicitOnly) errors.push('the project sets DisableEnginePluginsByDefault, so Fab is off unless listed; add { "Name": "Fab", "Enabled": true } to its Plugins (this driver never edits your .uproject)');
   return { ok: errors.length === 0, errors, plugins };
 }
 
@@ -178,10 +210,11 @@ export function runRecords(plan, report) {
  * exits 1 by design; the record's state says which. `editor` is { exit, timedOut, spawnError, staysOpen } from the runner.
  */
 export function runExitCode({ report, records, editor }) {
-  if (!editor || editor.spawnError || editor.timedOut === true) return EXIT.notAllOk;
+  if (!editor || editor.spawnError || !(editor.timedOut === false || editor.timedOut === undefined)) return EXIT.notAllOk;
   if (editor.exit === null || editor.exit === undefined) { if (editor.staysOpen !== true) return EXIT.notAllOk; }
   else if (editor.exit !== 0) return EXIT.notAllOk;
-  if (!report || report.refused || report.error) return EXIT.notAllOk;
+  // Any refused or error field, even an empty string or false, is not a clean report.
+  if (!report || typeof report !== 'object' || (report.refused !== undefined && report.refused !== null) || (report.error !== undefined && report.error !== null)) return EXIT.notAllOk;
   if (!Array.isArray(records) || !records.length) return EXIT.notAllOk;
   return records.every((r) => isSuccess(r?.state)) ? EXIT.ok : EXIT.notAllOk;
 }
@@ -193,22 +226,58 @@ export const REPORT_SCHEMAS = Object.freeze([RUN_SCHEMA, DRY_RUN_SCHEMA]);
 const PROJECT_FOLDERS = Object.freeze(['Content', 'Config', 'Source', 'Plugins']);
 
 /**
- * Why `--report` (kind 'report', a file) or `--logs` (kind 'logs', a folder) must not be used, or null. `path` and `uproject` are
- * absolute (path.resolve); `existing` is what is there now: null when nothing is, else { isDirectory, text } (text: the file's
- * contents, for a file). Refused: the .uproject itself or any .uproject file, anything inside the project's Content, Config, Source
- * or Plugins folder, a report path that is a folder or an existing file that is not a previous driver output (REPORT_SCHEMAS), and
- * a logs path that is an existing file. Paths compare ignoring case and slash style (Windows). Pure: the caller reads the disk.
+ * Why an output path is written in a form whose meaning a text comparison cannot pin down, or null. Checked on the path as given
+ * (resolved), before anything touches the disk. Refused: a device or long path (\\?\, \\.\) or any UNC path (two leading slashes
+ * of either kind), a ':' anywhere but right after a leading drive letter (an NTFS alternate data stream such as P.uproject:x), and
+ * a name that ends with '.' or a space in any part of the path (Windows drops those, so Content.\x lands in Content). Pure.
  */
-export function outputPathProblem({ path, uproject = null, kind, existing = null }) {
-  const norm = (p) => String(p).replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+export function outputPathFormProblem(path, flag = '--report') {
+  const p = String(path ?? '');
+  if (/^[\\/]{2}/.test(p)) return `${flag} may not be a device, long (\\\\?\\, \\\\.\\) or network (UNC) path: ${p}`;
+  if ((/^[A-Za-z]:/.test(p) ? p.slice(2) : p).includes(':')) return `${flag} may not hold a ':' beyond the drive letter (an alternate data stream): ${p}`;
+  if (p.split(/[\\/]+/).some((part) => part !== '.' && part !== '..' && /[. ]$/.test(part))) return `${flag} may not hold a name that ends with '.' or a space (Windows drops them): ${p}`;
+  return null;
+}
+
+/**
+ * `path` (absolute) with its deepest existing ancestor replaced by what `realpath` (fs.realpathSync.native) says it is, and the rest
+ * appended: links and junctions followed, 8.3 short names expanded and a \\?\ prefix dropped on Windows, so containment compares
+ * where the path really goes. `pathApi` is node:path (win32 or posix). The path itself when no ancestor resolves.
+ */
+export function canonicalPath(path, realpath, pathApi) {
+  const rest = [];
+  let head = String(path);
+  for (;;) {
+    try { return rest.length ? pathApi.join(realpath(head), ...rest) : realpath(head); } catch { /* not there: try its parent */ }
+    const parent = pathApi.dirname(head);
+    if (parent === head) return String(path);
+    rest.unshift(pathApi.basename(head));
+    head = parent;
+  }
+}
+
+/**
+ * Why `--report` (kind 'report', a file) or `--logs` (kind 'logs', a folder) must not be used, or null. `path` and `uproject` are
+ * absolute (path.resolve) and, for the containment rules, canonical (canonicalPath; the caller resolves them on the disk);
+ * `existing` is what is there now: null when nothing is, else { isDirectory, text } (text: the file's contents, for a file).
+ * Refused: a path in a form outputPathFormProblem refuses, the .uproject itself or any .uproject file, the project folder itself
+ * (--logs), anything inside the project's Content, Config, Source or Plugins folder, a report path that is a folder or an existing
+ * file that is not a previous driver output (REPORT_SCHEMAS), and a logs path that is an existing file. Paths compare ignoring
+ * slash style, and ignoring case when `ignoreCase` (default: on Windows). Pure: the caller reads the disk.
+ */
+export function outputPathProblem({ path, uproject = null, kind, existing = null, ignoreCase = process.platform === 'win32' }) {
+  const norm = (p) => { const t = String(p).replace(/[\\/]+/g, '/').replace(/\/$/, ''); return ignoreCase ? t.toLowerCase() : t; };
   const flag = kind === 'logs' ? '--logs' : '--report';
+  const form = outputPathFormProblem(path, flag);
+  if (form) return form;
   const target = norm(path);
-  if (kind === 'report' && target.endsWith('.uproject')) return `${flag} may not be a .uproject file: ${path}`;
+  if (kind === 'report' && target.toLowerCase().endsWith('.uproject')) return `${flag} may not be a .uproject file: ${path}`;
   if (uproject) {
     if (target === norm(uproject)) return `${flag} is the project's .uproject; the driver never writes the project file`;
     const root = norm(uproject).replace(/\/[^/]*$/, '');
+    if (kind === 'logs' && target === root) return `${flag} is the project folder itself; give it a folder of its own`;
     for (const folder of PROJECT_FOLDERS) {
-      const inside = `${root}/${folder.toLowerCase()}`;
+      const inside = `${root}/${ignoreCase ? folder.toLowerCase() : folder}`;
       if (target === inside || target.startsWith(`${inside}/`)) return `${flag} is inside the project's ${folder} folder; write it outside Content, Config, Source and Plugins`;
     }
   }

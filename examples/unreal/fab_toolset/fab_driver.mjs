@@ -16,7 +16,10 @@
 // timeout, an editor that failed to start or exited non-zero) exits 1, by design, with the state in the record.
 //
 // --report and --logs are refused (exit 2, nothing written) when they point at the .uproject, any .uproject file (--report), the
-// project's Content, Config, Source or Plugins folder, or (--report) an existing file that is not an earlier output of this driver.
+// project folder itself (--logs), the project's Content, Config, Source or Plugins folder, or (--report) an existing file that is
+// not an earlier output of this driver. Containment is judged on where the path really goes (links, junctions and 8.3 short names
+// resolved), and a path whose form hides that is refused before the disk is touched: \\?\, \\.\ and UNC paths, a ':' beyond the
+// drive letter (an alternate data stream) and a name ending in '.' or a space.
 // The report holds absolute paths and the full seller-written results: do not commit it.
 //
 // Editor lifecycle: the adapter quits the editor after the report unless an InstallFabListing call actually handed a download to
@@ -29,12 +32,13 @@
 //   pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver.mjs ...
 // Human-readable progress goes to stderr; stdout carries only the JSON.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import nodePath, { dirname, join, resolve } from 'node:path';
 import { buildStampedPlan, editorEnv, launchArgs } from './fab-driver-plan.mjs';
 import {
-  EXIT, RUN_SCHEMA, USAGE, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen, outputPathProblem, parseCliArgs, runExitCode, runRecords,
+  EXIT, RUN_SCHEMA, USAGE, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen, outputPathFormProblem, outputPathProblem, parseCliArgs,
+  runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
 
 const say = (line) => process.stderr.write(`${line}\n`);
@@ -59,8 +63,13 @@ const existing = (p) => {
   return { isDirectory, text: isDirectory ? null : readFileSync(p, 'utf8') };
 };
 const projectGiven = options.project ? resolve(options.project) : null;
-for (const [kind, p] of [['report', reportPath], ['logs', options.logs ? resolve(options.logs) : null]]) {
-  const why = p && outputPathProblem({ path: p, uproject: projectGiven, kind, existing: existing(p) });
+const real = (p) => canonicalPath(p, realpathSync.native, nodePath);
+for (const [kind, given, p] of [['report', options.report, reportPath], ['logs', options.logs, options.logs ? resolve(options.logs) : null]]) {
+  // The form first, on the path as typed and as resolved (path.resolve folds a POSIX //server into /server), before anything
+  // reads it: a UNC or device path is refused without touching the network.
+  const flag = kind === 'logs' ? '--logs' : '--report';
+  const why = p && (outputPathFormProblem(given, flag) ?? outputPathFormProblem(p, flag)
+    ?? outputPathProblem({ path: real(p), uproject: projectGiven && real(projectGiven), kind, existing: existing(p) }));
   if (why) {
     process.stdout.write(`${JSON.stringify({ schema: RUN_SCHEMA, mode: options.execute ? 'execute' : 'dry-run', launched: false, refused: why, exitCode: EXIT.refused }, null, 2)}\n`);
     say(`refused, nothing launched or written: ${why}`);

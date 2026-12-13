@@ -5,16 +5,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import nodePath, { join } from 'node:path';
 import { TOOL_NAMES } from './fab-driver-checks.mjs';
 import { IDS, SELLER_TEXT, installStarted, listingsPage, sellersPage, wrap } from './fab-driver-fixtures.mjs';
 import { buildStampedPlan, editorEnv } from './fab-driver-plan.mjs';
 import { runtimeTools } from './fab-probe-checks.mjs';
 import {
-  CLI_RECEIPT_SCHEMA, DRY_RUN_SCHEMA, EXIT, RUN_SCHEMA, buildCliReceipt, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen,
-  outputPathProblem, ownArgText, parseCliArgs, redactCliArgs, runExitCode, runRecords,
+  CLI_RECEIPT_SCHEMA, DRY_RUN_SCHEMA, EXIT, RUN_SCHEMA, buildCliReceipt, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen,
+  outputPathFormProblem, outputPathProblem, ownArgText, parseCliArgs, redactCliArgs, runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
 
 const CLI = join(import.meta.dirname, 'fab_driver.mjs');
@@ -106,6 +106,45 @@ test('checkProject counts only a literal Enabled true, refuses a plugin listed t
   assert.match(check({ Name: 'Fab', Enabled: true, PlatformDenyList: ['Win64'] }).errors[0], /disables Fab \(its platform deny list names Win64\)/);
 });
 
+test('checkProject compares platform names and field names ignoring case, as the engine does, and target names exactly', () => {
+  const base = [{ Name: 'PythonScriptPlugin', Enabled: true }, { Name: 'ToolsetRegistry', Enabled: true }];
+  const withLists = (lists) => checkProject(JSON.stringify({ Plugins: [base[0], { ...base[1], ...lists }] }));
+  // TArray<FString>::Contains uses FString ==, which ignores case: "win64" in a deny list turns the plugin off for Win64.
+  for (const lists of [{ PlatformDenyList: ['win64'] }, { BlacklistPlatforms: ['WIN64'] }, { PlatformAllowList: ['linux'] }, { platformdenylist: ['Win64'] },
+    { Enabled: false, enabled: true }]) {
+    assert.equal(withLists(lists).ok, false, JSON.stringify(lists));
+  }
+  for (const lists of [{ PlatformAllowList: ['win64'] }, { WhitelistPlatforms: ['WIN64'] }, { hasexplicitplatforms: true, platformallowlist: ['wIN64'] }]) {
+    assert.equal(withLists(lists).ok, true, JSON.stringify(lists));
+  }
+  // Fab disabled through a lower-case key, or a lower-case platform name, is still disabled.
+  const fab = (entry) => checkProject(JSON.stringify({ Plugins: [...base, { Name: 'Fab', ...entry }] }));
+  assert.match(fab({ Enabled: true, PlatformDenyList: ['win64'] }).errors.join(' '), /disables Fab \(its platform deny list names Win64\)/);
+  assert.match(fab({ enabled: false }).errors.join(' '), /disables Fab/);
+  assert.equal(fab({ enabled: true }).ok, true);
+  // Required plugins found under lower-case keys.
+  assert.equal(checkProject(JSON.stringify({ plugins: [{ name: 'PythonScriptPlugin', enabled: true }, { NAME: 'ToolsetRegistry', ENABLED: true }] })).ok, true);
+  // Targets parse with a case-sensitive Strcmp in the engine: only "Editor" names the editor target.
+  assert.equal(withLists({ TargetAllowList: ['editor'] }).ok, false, 'an allow list holding no exact "Editor" leaves the editor out (refused, fail closed)');
+  assert.equal(withLists({ TargetDenyList: ['editor'] }).ok, true, 'a deny list without an exact "Editor" does not name the editor');
+});
+
+test('checkProject: with DisableEnginePluginsByDefault, Fab must be listed and enabled explicitly', () => {
+  const base = [{ Name: 'PythonScriptPlugin', Enabled: true }, { Name: 'ToolsetRegistry', Enabled: true }];
+  const project = (extra, ...plugins) => checkProject(JSON.stringify({ ...extra, Plugins: [...base, ...plugins] }));
+  for (const extra of [{ DisableEnginePluginsByDefault: true }, { disableenginepluginsbydefault: true }, { DisableEnginePluginsByDefault: 1 }, { DisableEnginePluginsByDefault: 'true' }]) {
+    const r = project(extra);
+    assert.equal(r.ok, false, JSON.stringify(extra));
+    assert.equal(r.plugins.Fab, false, JSON.stringify(extra));
+    assert.match(r.errors.join(' '), /sets DisableEnginePluginsByDefault, so Fab is off unless listed; add \{ "Name": "Fab", "Enabled": true \}/, JSON.stringify(extra));
+    assert.deepEqual(project(extra, { Name: 'Fab', Enabled: true }), { ok: true, errors: [], plugins: { PythonScriptPlugin: true, ToolsetRegistry: true, Fab: true } }, JSON.stringify(extra));
+    assert.match(project(extra, { Name: 'Fab', Enabled: false }).errors.join(' '), /disables Fab/);
+  }
+  for (const extra of [{}, { DisableEnginePluginsByDefault: false }, { DisableEnginePluginsByDefault: 0 }, { DisableEnginePluginsByDefault: null }]) {
+    assert.deepEqual(project(extra), { ok: true, errors: [], plugins: { PythonScriptPlugin: true, ToolsetRegistry: true, Fab: true } }, JSON.stringify(extra));
+  }
+});
+
 test('only a plan with InstallFabListing may keep the editor open, and only when the adapter says it did', () => {
   const reads = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'FabSignIn', args: {} }]).plan;
   const installs = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'install_fab_listing', args: INSTALL }]).plan;
@@ -173,12 +212,20 @@ test('the run exits non-zero when the editor timed out, failed to start or exite
   // No exit is fine only for an editor legitimately left open after an install was handed off.
   assert.equal(code({ exit: null, timedOut: false, spawnError: null, staysOpen: true }), EXIT.ok);
   assert.equal(code(undefined), EXIT.notAllOk, 'no editor facts');
+  // timedOut counts as not timed out only when it is literally false or absent.
+  assert.equal(code({ exit: 0, spawnError: null, staysOpen: false }), EXIT.ok, 'timedOut absent');
+  for (const timedOut of ['true', 'false', 1, 0, null, {}]) assert.equal(code({ exit: 0, timedOut, spawnError: null, staysOpen: false }), EXIT.notAllOk, JSON.stringify(timedOut));
+  // A report that carries refused or error at all, even empty or false, is not clean.
+  for (const extra of [{ refused: '' }, { error: '' }, { refused: false }, { error: 0 }]) {
+    assert.equal(runExitCode({ report: { ...report, ...extra }, records, editor: { exit: 0, timedOut: false, spawnError: null, staysOpen: false } }), EXIT.notAllOk, JSON.stringify(extra));
+  }
+  assert.equal(runExitCode({ report: { ...report, refused: null, error: null }, records, editor: { exit: 0, timedOut: false } }), EXIT.ok, 'null is absent');
 });
 
 test('--report and --logs never point at the project file, its Content, Config, Source or Plugins, or a file this driver did not write', () => {
   const root = ['D:', 'Work', 'Game'].join('\\');
   const uproject = `${root}\\Game.uproject`;
-  const problem = (path, kind = 'report', existing = null) => outputPathProblem({ path, uproject, kind, existing });
+  const problem = (path, kind = 'report', existing = null) => outputPathProblem({ path, uproject, kind, existing, ignoreCase: true });
   assert.match(problem(uproject), /may not be a \.uproject file/);
   assert.match(problem(uproject.toLowerCase().replace(/\\/g, '/'), 'logs'), /is the project's \.uproject/);
   assert.match(problem(`${root}\\Other.uproject`), /may not be a \.uproject file/);
@@ -199,6 +246,90 @@ test('--report and --logs never point at the project file, its Content, Config, 
   assert.equal(problem('E:\\logs', 'logs', { isDirectory: true }), null);
   // With no project (a dry run without --project) the existing-file rule still holds.
   assert.match(outputPathProblem({ path: 'E:\\Game.uproject', kind: 'report' }), /\.uproject/);
+  // --logs may not be the project folder itself (it would write the driver's files beside the .uproject).
+  assert.match(problem(root, 'logs'), /is the project folder itself/);
+  assert.match(problem(`${root.toLowerCase()}\\`, 'logs', { isDirectory: true }), /is the project folder itself/);
+  assert.equal(problem(`${root}\\Saved\\fab-logs`, 'logs'), null);
+  // Case: ignored on Windows (the default there), kept where the file system keeps it.
+  assert.match(outputPathProblem({ path: `${root}\\CONTENT\\r.json`, uproject, kind: 'report', ignoreCase: true }), /inside the project's Content folder/);
+  assert.equal(outputPathProblem({ path: `${root}\\CONTENT\\r.json`, uproject, kind: 'report', ignoreCase: false }), null);
+  assert.match(outputPathProblem({ path: `${root}\\Content\\r.json`, uproject, kind: 'report', ignoreCase: false }), /inside the project's Content folder/);
+  assert.equal(outputPathProblem({ path: `${root}\\CONTENT\\r.json`, uproject, kind: 'report' }) === null, process.platform !== 'win32', 'the default follows the platform');
+});
+
+test('--report and --logs in a form a text comparison cannot pin down are refused: device, long and UNC paths, streams, trailing dots and spaces', () => {
+  const root = ['C:', 'Work', 'Game'].join('\\');
+  const uproject = `${root}\\P.uproject`;
+  const problem = (path, kind = 'report') => outputPathProblem({ path, uproject, kind, ignoreCase: true });
+  for (const path of [`\\\\?\\${root}\\Content\\r.json`, `\\\\.\\${root}\\Content\\r.json`, `\\\\localhost\\C$\\Work\\Game\\Content\\r.json`, '//server/share/r.json',
+    '\\\\server\\share\\r.json', '/\\server\\share', '\\/server/share']) {
+    assert.match(outputPathFormProblem(path), /device, long .* or network \(UNC\) path/, path);
+    assert.match(problem(path, 'logs'), /^--logs may not be a device/, path);
+  }
+  for (const path of [`${uproject}:ads`, `${root}\\r.json:Zone.Identifier`, `${root}\\Saved:x\\r.json`, 'r.json:x', `${uproject}::$DATA`]) {
+    assert.match(outputPathFormProblem(path, '--logs'), /^--logs may not hold a ':' beyond the drive letter/, path);
+  }
+  for (const path of [`${uproject}.`, `${uproject} `, `${root}\\Content.\\r.json`, `${root}\\Content \\r.json`, `${root}\\Content. .\\r.json`, '/tmp/x./r.json']) {
+    assert.match(problem(path), /ends with '\.' or a space/, path);
+  }
+  // Ordinary absolute paths, a drive root and dots inside names pass the form rules.
+  for (const path of [`${root}\\Saved\\run.json`, 'C:\\', 'C:/a.b/c.json', '/tmp/fab/run.json', `${root}\\.hidden\\r.json`, '/a/./b', '/a/../b']) {
+    assert.equal(outputPathFormProblem(path), null, path);
+  }
+});
+
+test('canonicalPath resolves the deepest existing ancestor and appends the rest, so links and 8.3 short names cannot hide Content', (t) => {
+  // A stand-in realpath with Windows paths, the way fs.realpathSync.native answers on Windows: a short name and a \\?\ prefix expand
+  // to the real long path; a path that does not exist throws.
+  const real = new Map([['C:\\WORK~1', 'C:\\Work Folder'], ['C:\\WORK~1\\GAME', 'C:\\Work Folder\\Game'], ['C:\\WORK~1\\GAME\\CONTEN~1', 'C:\\Work Folder\\Game\\ContentPacks'],
+    ['\\\\?\\C:\\Work Folder\\Game', 'C:\\Work Folder\\Game'], ['C:\\', 'C:\\']]);
+  const realpath = (p) => { if (!real.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return real.get(p); };
+  assert.equal(canonicalPath('C:\\WORK~1\\GAME\\Content\\new\\r.json', realpath, nodePath.win32), 'C:\\Work Folder\\Game\\Content\\new\\r.json');
+  assert.equal(canonicalPath('C:\\WORK~1\\GAME\\CONTEN~1', realpath, nodePath.win32), 'C:\\Work Folder\\Game\\ContentPacks');
+  assert.equal(canonicalPath('\\\\?\\C:\\Work Folder\\Game\\P.uproject', realpath, nodePath.win32), 'C:\\Work Folder\\Game\\P.uproject');
+  assert.equal(canonicalPath('D:\\nowhere\\r.json', realpath, nodePath.win32), 'D:\\nowhere\\r.json', 'no ancestor resolves: unchanged');
+  const uproject = 'C:\\Work Folder\\Game\\P.uproject';
+  assert.match(outputPathProblem({ path: canonicalPath('C:\\WORK~1\\GAME\\Content\\r.json', realpath, nodePath.win32), uproject, kind: 'report', ignoreCase: true }), /inside the project's Content folder/);
+  assert.match(outputPathProblem({ path: 'C:\\Work Folder\\Game\\Content\\r.json', uproject: canonicalPath('\\\\?\\C:\\Work Folder\\Game\\P.uproject', realpath, nodePath.win32), kind: 'report', ignoreCase: true }), /inside the project's Content folder/);
+  // The real file system: a directory link (a junction on Windows) pointing into Content resolves to Content.
+  const dir = realpathSync.native(tempDir(t));
+  mkdirSync(join(dir, 'Game', 'Content'), { recursive: true });
+  symlinkSync(join(dir, 'Game', 'Content'), join(dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(canonicalPath(join(dir, 'link', 'new', 'r.json'), realpathSync.native, nodePath), join(dir, 'Game', 'Content', 'new', 'r.json'));
+  assert.equal(canonicalPath(join(dir, 'Game', 'Saved', 'r.json'), realpathSync.native, nodePath), join(dir, 'Game', 'Saved', 'r.json'));
+});
+
+test('the CLI refuses a --report or --logs that reaches Content through a link, a short name or a form it cannot compare, and writes nothing', (t) => {
+  const dir = tempDir(t);
+  const game = join(dir, 'LongProjectFolderName');
+  mkdirSync(join(game, 'Content'), { recursive: true });
+  const project = uprojectWith(game, [['PythonScriptPlugin', true], ['ToolsetRegistry', true]]);
+  symlinkSync(join(game, 'Content'), join(dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const refused = (args, pattern) => {
+    const r = cli(['--call', 'SearchFabListings', '--project', project, ...args]);
+    assert.equal(r.status, EXIT.refused, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, /refused, nothing launched or written/);
+    assert.match(JSON.parse(r.stdout).refused, pattern);
+  };
+  refused(['--report', join(dir, 'link', 'r.json')], /inside the project's Content folder/);
+  refused(['--logs', join(dir, 'link', 'logs')], /inside the project's Content folder/);
+  refused(['--logs', game], /is the project folder itself/);
+  refused(['--report', `${project}:ads`], /':' beyond the drive letter/);
+  refused(['--report', `${project}.`], /ends with '\.' or a space/);
+  refused(['--report', join(`${join(game, 'Content')}.`, 'r.json')], /ends with '\.' or a space/);
+  if (process.platform === 'win32') {
+    // The 8.3 short name of the project folder (when the volume makes them; otherwise its long name, refused all the same).
+    const short = spawnSync('cmd', ['/d', '/c', `for %I in ("${game}") do @echo %~sI`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).stdout.trim();
+    refused(['--report', join(short, 'Content', 'r.json')], /inside the project's Content folder/);
+    refused(['--report', `\\\\?\\${join(game, 'Content', 'r.json')}`], /device, long .* or network/);
+    refused(['--report', `\\\\localhost\\${game[0]}$${join(game, 'Content', 'r.json').slice(2)}`], /device, long .* or network/);
+  }
+  // A UNC path is refused as typed, on every platform: path.resolve would fold a POSIX //server into /server.
+  refused(['--report', `//localhost/${join(game, 'Content', 'r.json')}`], /device, long .* or network/);
+  refused(['--logs', '//localhost/share/logs'], /device, long .* or network/);
+  refused(['--report', 'r.json:ads'], /':' beyond the drive letter/);
+  assert.deepEqual([existsSync(join(game, 'Content', 'r.json')), existsSync(join(game, 'Content', 'logs')), existsSync(join(game, 'fab-driver-plan.json'))], [false, false, false]);
+  assert.equal(existsSync(`${project}.`), false);
 });
 
 test('the receipt keeps states and page structure, redacts seller names and cursors, and carries no result or seller text', () => {
