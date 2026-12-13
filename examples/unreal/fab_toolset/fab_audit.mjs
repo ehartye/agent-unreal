@@ -34,7 +34,8 @@ try {
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
-    if (!VALUE_FLAGS.has(flag)) usage(`unknown argument ${JSON.stringify(flag)}`);
+    // Only the flag's name is echoed: an argument may carry an absolute path (--project=<path>, a stray value).
+    if (!VALUE_FLAGS.has(flag)) usage(flag.startsWith('--') ? `unknown argument ${JSON.stringify(flag.split('=')[0])}` : `unexpected argument at position ${i + 1} (not a known flag)`);
     const name = flag.slice(2);
     if (name in options) usage(`${flag} is given twice`);
     const value = argv[i + 1];
@@ -44,7 +45,7 @@ try {
     i += 1;
   }
   if (!options.project) usage('--project is required');
-  if (options.visibility !== undefined && !VISIBILITY.has(options.visibility)) usage(`--visibility must be public, private or detect, not ${JSON.stringify(options.visibility)}`);
+  if (options.visibility !== undefined && !VISIBILITY.has(options.visibility)) usage('--visibility must be public, private or detect');
 
   const projectArg = resolve(options.project);
   const projectStat = statOf(projectArg);

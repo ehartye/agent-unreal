@@ -510,14 +510,17 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
   `ATTRIBUTION.md`, `ATTRIBUTION.txt` at the project root (any case).
 - [general] It prints one JSON document (`agent-unreal-fab-audit@1`) to stdout and a one-line summary to stderr. It writes
   nothing anywhere. The output holds no absolute path: the project is named by its folder name, the ledger and credits
-  files by their project-relative name, or by their file name when they are outside the project.
+  files by their project-relative name, or by their file name when they are outside the project. Text that comes from input
+  data (ledger titles and licence names, copyleft markers read from files) has any absolute path replaced by `<project>` or
+  `<path>`. Refusals on stderr name only a flag or a file name, never the path given.
 - [general] Exit codes: `0` no error finding (warnings and info allowed); `1` at least one error finding; `2` a usage error
-  or refusal, with nothing on stdout. Refusals are an unknown, repeated or empty argument, a missing project, a folder with
-  no `.uproject` or several, a `--visibility` other than the three values, a `--ledger` that is a folder or not a file, and
-  a `--credits` that is not a file.
+  or refusal, with nothing on stdout. Refusals are an unknown or repeated argument, a flag without a value or with an empty
+  one, a missing project, a folder with no `.uproject` or several, a `--visibility` other than the three values, a
+  `--ledger` that is a folder or not a file, a `--credits` that is not a file, and an unexpected failure.
 - [general] Output fields: `project`, `uproject`, `ledger` (`location` `project` or `outside-project`, `name`, `exists`,
   `entries`, `error`), `git` (`state` `tracked`, `not-a-checkout` or `unavailable`), `visibility`, `credits.file`, `content`
-  (one row per root: `root`, `category`, `files`, `trackedFiles`, `untrackedFiles`, the ledger `entries` covering it),
+  (one row per root: `root`, `category`, `files`, `trackedFiles`, `untrackedFiles`, `indexOnlyFiles`, the ledger `entries`
+  covering it),
   `entries` (per ledger entry: `key` `listingId:assetFormat`, `title`, `licence`, `aiTrainingForbidden`, `present`,
   `files`, `trackedFiles`), `copyleft`, `findings` (sorted by severity, then code, then subject), `summary`, `exitCode`.
   Tracked counts are `null` when git could not be run.
@@ -533,7 +536,16 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
   the file `Content/X.uasset` or `.umap`; `Plugins/...` is that folder. An asset pack outside `/Game/Fab` is therefore only
   seen through the ledger. `Engine/Plugins/...` is outside the project and not inspected.
 - [general] Folder names compare with ASCII case folding, as the engine compares package paths, so `Content/fab` is the Fab
-  root too. Links and junctions are not followed.
+  root too. The disk walk does not follow links or junctions, and skips any `.git` entry.
+- [general] The git index fills what the walk cannot see. Every path `git ls-files` lists under the same roots, matched by
+  the same rules, is added when the walk did not find it, and counted in `indexOnlyFiles`. This covers a folder that is a
+  junction or link, a file deleted from disk but still staged, a sparse checkout, and a name whose non-ASCII case differs
+  on disk (ASCII folding keeps `Ä` and `ä` apart). Such files are tracked by definition. A landed path that only the index
+  holds is not reported absent.
+- [general] Git for Windows indexes the files under a junction as ordinary files, so they appear one by one. Where git
+  stores a link itself (a symbolic link with `core.symlinks`), the link is one index entry, keyed like a file
+  (`Content/Fab/Rock` is `/Game/Fab/Rock`). No landed path of a file covers it, so it is reported as unledgered tracked
+  content.
 - [general] A file is covered by a ledger entry when its package path (or plugin path) equals one of the entry's landed
   paths or lies under it. Coverage is one way: a landed path under the file does not count. The shared
   `/Game/Fab/Materials` folder of Megascans is covered only where an entry lists it.
@@ -541,8 +553,13 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
 ### Git and visibility
 
 - [general] Tracked means listed by `git ls-files` run in the project folder (which may be a subfolder of the repository),
-  so staged files count. Outside a work tree nothing is tracked (`NOT_A_CHECKOUT`). When git cannot be run, tracking is
-  unknown (`GIT_UNAVAILABLE`) and no finding that depends on it is raised.
+  so staged files count. Paths are listed with `--full-name` and the folder's `git rev-parse --show-prefix` is stripped.
+  Outside a work tree nothing is tracked (`NOT_A_CHECKOUT`). When git cannot be run or fails (for example on a corrupt
+  index), tracking is unknown (`GIT_UNAVAILABLE`) and no finding that depends on it is raised. `FAB_TRACKING_UNDECIDED`
+  says what could not be decided instead.
+- [general] Git runs without the variables `git rev-parse --local-env-vars` names (`GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE`, `GIT_PREFIX`, `GIT_COMMON_DIR` and the rest), so a hook that exports `GIT_DIR` (as in a linked
+  worktree) does not change which repository or paths git reports. Messages are forced to English (`LC_ALL=C`).
 - [general] Visibility is `{ value, method, detail }`, value `public`, `private`, `internal` or `unknown`:
   - `declared`: `--visibility public` or `private`, taken as given; nothing is detected.
   - `detect` (the default): not a checkout, or no remote whose host is exactly `github.com` (`https://github.com/...`,
@@ -588,7 +605,8 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
 | `FAB_LICENCE_UNKNOWN` | warning | per entry of class `unknown`, with its basis and why |
 | `FAB_NOAI` | warning | `aiTrainingForbidden` is `true` |
 | `FAB_COPYLEFT` | warning | a copyleft file in a project that holds restricted, unknown or unledgered Fab content |
-| `GIT_UNAVAILABLE` | warning | git could not be run |
+| `GIT_UNAVAILABLE` | warning | git could not be run or could not read the checkout |
+| `FAB_TRACKING_UNDECIDED` | warning | git unavailable, the project holds restricted, unknown or unledgered Fab content, and visibility is not `private` |
 | `FAB_NOAI_UNKNOWN` | info | `aiTrainingForbidden` is `null`: not reported, which is not the same as `false` |
 | `LEDGER_MISSING` | info | no ledger file |
 | `LEDGER_PATH_ABSENT` | info | a landed path with nothing on disk |
@@ -600,6 +618,8 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
 - [documented] `FAB_RESTRICTED_PUBLIC`: Fab EULA section 5(a) limits sharing Content on its own to collaborators, for
   example through a private repository. A public repository makes it available to anyone, so the audit treats it as
   beyond that limit; it does not claim the EULA names public repositories. Legacy content cites the Epic Content License, section 4.
+  Reference-only content cites Fab EULA section 2(d)(i), access as a reference asset only, together with section 5(a).
+  Reference-only content cites Fab EULA section 2(d)(i), access as a reference asset only, together with section 5(a).
 - [documented] `FAB_NOAI`: the Fab EULA bars using such content as datasets, development or training inputs for Generative
   AI Programs (section 6, General Restrictions (vii); the term is defined in section 16(l)). The Fab Terms of Service,
   section 3.4, also bar using the Services to train machine learning.
@@ -625,12 +645,21 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
   `CC-BY-SA-` identifier. The expression is reported as written.
 - [general] Limits: binary assets are not read. Dependencies outside the project tree are not seen. An expression with
   `OR` is reported, not resolved. Whether dynamic linking keeps an LGPL library apart from the content is not decided.
+  A licence file that only mentions the GPL (the MPL-2.0 text does) is flagged too: read the file. REUSE-style
+  `LICENSES/<id>.txt` names are not licence-file names here, so those files are found only through SPDX tags.
 
 ### What the audit does not decide
 
 - [general] It does not decide whether a use is allowed. It does not read the licence text, check the conditions that
   separate the Personal and Professional tiers, or check what a build or package ships. History is out of scope: content once
-  committed and later removed is still in the repository. Only the `listingId` of a credits line is checked.
+  committed and later removed is still in the repository. Only the `listingId` of a credits line is checked, as a substring
+  of the line.
+- [general] Tracking is read from the index. Content removed with `git rm --cached` but still in `HEAD` or older commits is
+  not seen. Content in a submodule or nested checkout counts as untracked: the outer repository holds only a gitlink, and the
+  inner repository's visibility may differ.
+- [general] Visibility detection recognises `github.com` remotes only; `ssh.github.com` (SSH over port 443) and other hosts
+  give `unknown`. With several remotes, `gh` reports its default repository, which may not be the one you push to: pass
+  `--visibility` when that matters.
 - [general] It trusts the ledger. Content imported by hand, or installed without `--ledger`, shows only as unledgered.
 
 ### Citations

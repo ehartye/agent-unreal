@@ -6,9 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRecord } from './fab-driver-checks.mjs';
 import { pythonOk } from './fab-driver-fixtures.mjs';
@@ -63,8 +63,8 @@ const searchRecord = (listingId, names) => makeRecord({
   raw: pythonOk({ query: 'synthetic', results: [{ listingId, title: 'Search title', seller: 'Synthetic Seller', listingType: '3d-model', free: false, licenses: names.map((name, i) => ({ name, licenseId: `lic-${i}` })), installOptions: [] }] }),
   finishedAt: T1,
 });
-const detailsRecord = (listingId, { names, ai }) => {
-  const value = { listingId, title: 'Details title', seller: 'Synthetic Seller', listingType: '3d-model', description: 'Synthetic.', free: false, aiTrainingForbidden: ai, aiGenerated: false };
+const detailsRecord = (listingId, { names, ai, title = 'Details title' }) => {
+  const value = { listingId, title, seller: 'Synthetic Seller', listingType: '3d-model', description: 'Synthetic.', free: false, aiTrainingForbidden: ai, aiGenerated: false };
   if (names) value.licenses = names.map((name, i) => ({ name, licenseId: `lic-${i}`, free: false }));
   return makeRecord({ tool: 'GetFabListingDetails', args: { listingId }, raw: pythonOk(value), finishedAt: T1 });
 };
@@ -73,10 +73,10 @@ const detailsRecord = (listingId, { names, ai }) => {
  * One ledger entry. held: entitlement slugs (library record); offered: licence display names; ai: true/false through details, null
  * for no details record (offered names then come from a search record).
  */
-function entry({ listingId, assetFormat = 'glb', kind = 'content', landed = [], held = null, offered = null, ai = false }) {
+function entry({ listingId, assetFormat = 'glb', kind = 'content', landed = [], held = null, offered = null, ai = false, title }) {
   const records = [];
   if (held) records.push(libraryRecord(listingId, held));
-  if (ai === null) { if (offered) records.push(searchRecord(listingId, offered)); } else records.push(detailsRecord(listingId, { names: offered, ai }));
+  if (ai === null) { if (offered) records.push(searchRecord(listingId, offered)); } else records.push(detailsRecord(listingId, { names: offered, ai, title }));
   const readback = { schema: 'agent-unreal-fab-readback@1', listingId, assetFormat, kind, completionSignal: 'none', state: landed.length ? 'landed' : 'nothing-landed', landedPaths: landed };
   return buildEntry({ installRecord: installRecord(listingId, assetFormat, kind), records, readback });
 }
@@ -117,7 +117,7 @@ test('a clean project passes: CC BY attributed, tracked, declared public; exit 0
   assert.deepEqual(r.doc.visibility, { value: 'public', method: 'declared', detail: '--visibility public' });
   assert.deepEqual(r.doc.credits, { file: 'CREDITS.md' });
   assert.deepEqual(r.doc.git.state, 'tracked');
-  assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock_Pile', category: 'fab-generic', files: 2, trackedFiles: 2, untrackedFiles: 0, entries: [`${ID.rock}:glb`] }]);
+  assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock_Pile', category: 'fab-generic', files: 2, trackedFiles: 2, untrackedFiles: 0, indexOnlyFiles: 0, entries: [`${ID.rock}:glb`] }]);
   assert.equal(r.doc.entries[0].licence.class, 'cc-by');
   assert.equal(r.doc.entries[0].licence.basis, 'entitled');
   assert.equal(r.doc.entries[0].present, true);
@@ -187,7 +187,7 @@ test('a project in a subfolder of the repository: tracking is read relative to t
   gitIn(root, ['commit', '-q', '-m', 'fixture']);
   const r = audit(['--project', dir, '--visibility', 'public']);
   assert.equal(r.status, 1);
-  assert.deepEqual(r.doc.content[0], { root: '/Game/Fab/Rock_Pile', category: 'fab-generic', files: 3, trackedFiles: 2, untrackedFiles: 1, entries: [`${ID.rock}:glb`] });
+  assert.deepEqual(r.doc.content[0], { root: '/Game/Fab/Rock_Pile', category: 'fab-generic', files: 3, trackedFiles: 2, untrackedFiles: 1, indexOnlyFiles: 0, entries: [`${ID.rock}:glb`] });
   assert.equal(r.doc.entries[0].trackedFiles, 2);
 });
 
@@ -255,6 +255,9 @@ test('usage errors and refusals exit 2 with nothing on stdout', (t) => {
     ['--project'],
     ['--project', ''],
     ['--project', dir, '--bogus', 'x'],
+    [`--project=${dir}`],
+    ['--project', dir, dir],
+    ['--project', dir, '--visibility', dir],
     ['--project', dir, '--project', dir],
     ['--project', join(root, 'missing')],
     ['--project', none],
@@ -269,7 +272,7 @@ test('usage errors and refusals exit 2 with nothing on stdout', (t) => {
     assert.equal(r.status, 2, `${JSON.stringify(args.map((a) => a.replace(root, '<root>')))}: ${r.stderr}`);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, /usage: node fab_audit\.mjs/);
-    assert.ok(!r.stderr.includes(root), 'the refusal names no absolute path');
+    assert.ok(!r.stderr.includes(root) && !r.stderr.includes(basename(root)), `the refusal names no absolute path: ${r.stderr.split(root).join('<root>')}`);
   }
 });
 
@@ -341,8 +344,131 @@ test('git not on PATH: GIT_UNAVAILABLE, tracking unknown (null), visibility unkn
   assert.equal(r.doc.visibility.value, 'unknown');
   assert.equal(r.doc.visibility.method, 'detect');
   assert.deepEqual(codes(r.doc).filter((c) => ['FAB_VISIBILITY_UNDECIDED', 'FAB_RESTRICTED_PUBLIC'].includes(c)), []);
-  // Declared public still decides nothing without tracking.
-  assert.equal(audit(['--project', dir, '--visibility', 'public'], { env }).status, 0);
+  assert.equal(r.doc.visibility.detail, 'git not available');
+  assert.deepEqual(find(r.doc, 'FAB_TRACKING_UNDECIDED').map((f) => [f.subject, f.severity]), [['git', 'warning']]);
+  // Declared public: still no error without tracking, but the undecided tracking is a warning; declared private needs nothing.
+  const pub = audit(['--project', dir, '--visibility', 'public'], { env });
+  assert.equal(pub.status, 0);
+  assert.deepEqual(codes(pub.doc, 'warning').sort(), ['FAB_TRACKING_UNDECIDED', 'GIT_UNAVAILABLE']);
+  assert.deepEqual(find(audit(['--project', dir, '--visibility', 'private'], { env }).doc, 'FAB_TRACKING_UNDECIDED'), []);
+});
+
+// ---------- the git index fills what the disk walk cannot see
+
+test('content deleted from disk but still in the index counts as tracked: FAB_RESTRICTED_PUBLIC, exit 1, no LEDGER_PATH_ABSENT', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  rockFiles(dir);
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ROCK_LANDED, held: ['personal'], ai: false })]);
+  initRepo(dir);
+  commitAll(dir);
+  rmSync(join(dir, 'Content'), { recursive: true });
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 1, r.stderr);
+  assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock_Pile', category: 'fab-generic', files: 2, trackedFiles: 2, untrackedFiles: 0, indexOnlyFiles: 2, entries: [`${ID.rock}:glb`] }]);
+  assert.deepEqual(codes(r.doc, 'error'), ['FAB_RESTRICTED_PUBLIC']);
+  assert.deepEqual(find(r.doc, 'LEDGER_PATH_ABSENT'), []);
+  assert.equal(r.doc.entries[0].present, true);
+});
+
+test('a non-ASCII case-only rename on disk: the indexed name is still tracked restricted content (exit 1)', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  write(dir, 'Content/Fab/Rock/\u00c4.uasset');
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ['/Game/Fab/Rock/\u00c4'], held: ['personal'], ai: false })]);
+  initRepo(dir);
+  commitAll(dir);
+  renameSync(join(dir, 'Content/Fab/Rock/\u00c4.uasset'), join(dir, 'Content/Fab/Rock/tmp'));
+  renameSync(join(dir, 'Content/Fab/Rock/tmp'), join(dir, 'Content/Fab/Rock/\u00e4.uasset'));
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 1, r.stderr);
+  assert.deepEqual(find(r.doc, 'FAB_RESTRICTED_PUBLIC').map((f) => f.subject), [`${ID.rock}:glb`]);
+  // ASCII folding keeps the two spellings apart: the disk file is unledgered and untracked, the indexed one is index-only.
+  assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock', category: 'fab-generic', files: 2, trackedFiles: 1, untrackedFiles: 1, indexOnlyFiles: 1, entries: [`${ID.rock}:glb`] }]);
+  assert.deepEqual(find(r.doc, 'FAB_UNLEDGERED').map((f) => f.subject), ['/Game/Fab/Rock']);
+});
+
+test('a linked folder under Content/Fab: the walk does not follow it, the index reports what git tracks there (exit 1 in public)', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  write(dir, 'Store/Rock/SM_Rock.uasset');
+  mkdirSync(join(dir, 'Content', 'Fab'), { recursive: true });
+  const link = join(dir, 'Content', 'Fab', 'Rock');
+  if (process.platform === 'win32') {
+    // A junction needs no privilege; Git for Windows indexes the files under it as ordinary files.
+    const made = spawnSync('cmd', ['/c', 'mklink', '/J', link, join(dir, 'Store', 'Rock')], { encoding: 'utf8', windowsHide: true });
+    assert.equal(made.status, 0, made.stderr);
+  } else {
+    symlinkSync(join(dir, 'Store', 'Rock'), link, 'dir'); // git stores the link itself (mode 120000)
+  }
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ['/Game/Fab/Rock/SM_Rock'], held: ['personal'], ai: false })]);
+  initRepo(dir);
+  commitAll(dir);
+  assert.deepEqual(inventoryProject(dir, ['/Game/Fab/Rock/SM_Rock']), [], 'the disk walk alone sees nothing behind the link');
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 1, r.stderr);
+  if (process.platform === 'win32') {
+    assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock', category: 'fab-generic', files: 1, trackedFiles: 1, untrackedFiles: 0, indexOnlyFiles: 1, entries: [`${ID.rock}:glb`] }]);
+    assert.deepEqual(codes(r.doc, 'error'), ['FAB_RESTRICTED_PUBLIC']);
+  } else {
+    // The link is one index entry, /Game/Fab/Rock: no ledger landed path covers it, so it is unledgered tracked content.
+    assert.deepEqual(r.doc.content, [{ root: '/Game/Fab', category: 'other', files: 1, trackedFiles: 1, untrackedFiles: 0, indexOnlyFiles: 1, entries: [] }]);
+    assert.deepEqual(codes(r.doc, 'error'), ['FAB_UNDECIDED_PUBLIC']);
+  }
+});
+
+test('a caller\'s GIT_DIR (a hook in a linked worktree) does not change the result for a project in a repository subfolder', (t) => {
+  const root = tempRoot(t);
+  initRepo(root);
+  const dir = makeProject(root, 'games/Proj');
+  rockFiles(dir);
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ROCK_LANDED, held: ['personal'], ai: false })]);
+  commitAll(root);
+  const gitDir = gitIn(root, ['rev-parse', '--absolute-git-dir']).trim();
+  const plain = audit(['--project', dir, '--visibility', 'public']);
+  const hooked = audit(['--project', dir, '--visibility', 'public'], { env: { ...process.env, GIT_DIR: gitDir, GIT_INDEX_FILE: resolve(gitDir, 'index'), GIT_PREFIX: 'x/' } });
+  assert.equal(plain.status, 1);
+  assert.deepEqual(hooked.doc, plain.doc);
+  assert.equal(hooked.doc.content[0].trackedFiles, 2);
+});
+
+test('a corrupt index is GIT_UNAVAILABLE and, with restricted content not declared private, FAB_TRACKING_UNDECIDED', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  rockFiles(dir);
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ROCK_LANDED, held: ['personal'], ai: false })]);
+  initRepo(dir);
+  commitAll(dir);
+  const index = resolve(dir, gitIn(dir, ['rev-parse', '--git-path', 'index']).trim());
+  writeFileSync(index, 'not an index');
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.doc.git.state, 'unavailable');
+  assert.deepEqual(codes(r.doc, 'warning').sort(), ['FAB_TRACKING_UNDECIDED', 'GIT_UNAVAILABLE']);
+});
+
+test('absolute paths in ledger titles, licence names and copyleft markers are redacted from the output', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  rockFiles(dir);
+  write(dir, 'Source/Leak.cpp', '// SPDX-License-Identifier: GPL-3.0-only see D:\\secret\\vendor\\COPYING and /srv/private/notes\n');
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ROCK_LANDED, offered: ['Z:\\licences\\custom.txt'], ai: false, title: `Rock from ${dir} and \\\\server\\share\\x` })]);
+  initRepo(dir);
+  commitAll(dir);
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 1, r.stderr);
+  for (const needle of [basename(root), 'secret', 'srv/private', 'licences\\', 'server\\share']) assert.ok(!r.stdout.includes(needle), needle);
+  assert.match(r.doc.copyleft[0].marker, /^SPDX-License-Identifier: GPL-3\.0-only see <path>/);
+  assert.match(r.doc.entries[0].title, /^Rock from <project> and <path>/);
+});
+
+test('a .git entry inside a Fab folder (a nested checkout or worktree file) is not content', (t) => {
+  const root = tempRoot(t);
+  const dir = makeProject(root);
+  rockFiles(dir);
+  write(dir, 'Content/Fab/Rock_Pile/.git', 'gitdir: elsewhere\n');
+  write(dir, 'Content/Fab/Nested/.git/config', '[core]\n');
+  assert.deepEqual(inventoryProject(dir).map((f) => f.rel), ROCK_FILES);
 });
 
 // ---------- findings through runAudit
@@ -382,6 +508,10 @@ test('legacy content tracked in public cites the Epic Content License; unledgere
   const [f] = find(legacy, 'FAB_RESTRICTED_PUBLIC');
   assert.ok(f.cite.includes(CITATIONS.legacy), f.cite);
   assert.match(f.message, /Epic Content License/);
+  const reference = auditProject(t, { entries: [entry({ listingId: ID.rock, landed: ROCK_LANDED, held: ['uefn-reference-only'], ai: false })] });
+  const [ref] = find(reference, 'FAB_RESTRICTED_PUBLIC');
+  assert.match(ref.cite, /section 2\(d\)\(i\).*section 5\(a\)/);
+  assert.match(ref.message, /reference asset only/);
   const undecided = auditProject(t, {
     files: [...ROCK_FILES, 'Content/Fab/Loose/SM_Loose.uasset'],
     entries: [entry({ listingId: ID.rock, landed: ROCK_LANDED, ai: false })],

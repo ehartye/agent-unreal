@@ -106,10 +106,13 @@ function foldedFiles(dir, name) {
   return entries(dir).filter((e) => e.isFile() && !e.isSymbolicLink() && foldCase(e.name) === foldCase(name)).map((e) => e.name).sort(compareText);
 }
 
-/** Every file under dir, project-relative with '/', without following links. `skip(rel, name)` drops a folder. */
+/**
+ * Every file under dir, project-relative with '/', without following links. A .git entry (a folder, or the file of a linked
+ * worktree or submodule) is never part of the content. `skip(rel, name)` drops a folder.
+ */
 function walkFiles(dir, rel, out, skip = () => false) {
   for (const e of entries(dir).sort((a, b) => compareText(a.name, b.name))) {
-    if (e.isSymbolicLink()) continue;
+    if (e.isSymbolicLink() || foldCase(e.name) === '.git') continue;
     const r = `${rel}/${e.name}`;
     if (e.isDirectory()) { if (!skip(r, e.name)) walkFiles(join(dir, e.name), r, out, skip); } else if (e.isFile()) out.push(r);
   }
@@ -143,16 +146,20 @@ const inFabScope = (lp) => {
 const outsideProject = (lp) => lp.startsWith('Engine/');
 
 /**
- * The Fab content of a project: [{ rel, key, root, category }], rel project-relative with '/', key the package path (content) or the
- * project-relative path (plugins), sorted by rel.
+ * The Fab content of a project: [{ rel, key, root, category, indexOnly }], rel project-relative with '/', key the package path
+ * (content) or the project-relative path (plugins), sorted by rel.
  *   1. every file under Content/<fab> (root by classifyRoot; a file right in Content/Fab is under /Game/Fab)
  *   2. every file under Plugins/<marketplace>/<X> (root Plugins/Marketplace/<X>, on-disk case)
  *   3. each ledger landed path outside 1 and 2 and inside the project: /Game/X is Content/X (a folder) or Content/X.uasset|.umap;
  *      Plugins/... is that folder. Engine/Plugins/... is outside the project and not inspected.
+ * The disk walk does not follow links. indexPaths (project-relative paths from the git index) fill what it cannot see: every
+ * index path under the same roots, by the same case-folded rules, that the walk did not find (a linked folder, a file deleted
+ * from disk, a sparse checkout, a name whose non-ASCII case differs on disk) is added with indexOnly true.
  */
-export function inventoryProject(projectDir, landedPaths = []) {
+export function inventoryProject(projectDir, landedPaths = [], indexPaths = []) {
   const files = new Map();
-  const add = (rel, key, root, category) => { if (!files.has(foldCase(rel))) files.set(foldCase(rel), { rel, key, root, category }); };
+  let indexOnly = false;
+  const add = (rel, key, root, category) => { if (!files.has(foldCase(rel))) files.set(foldCase(rel), { rel, key, root, category, indexOnly }); };
   const addContent = (rel, assetPack) => {
     const key = contentKey(rel);
     const { root, category } = classifyRoot(key, { assetPack });
@@ -190,12 +197,45 @@ export function inventoryProject(projectDir, landedPaths = []) {
       }
     }
   }
+  indexOnly = true;
+  const extraLanded = unique(landedPaths).filter((lp) => !outsideProject(lp) && !inFabScope(lp)).sort(compareText);
+  for (const rel of [...indexPaths].sort(compareText)) {
+    if (files.has(foldCase(rel))) continue;
+    const segs = rel.split('/');
+    if (segs.some((s) => foldCase(s) === '.git')) continue;
+    const isContent = foldCase(segs[0]) === 'content' && segs.length > 1;
+    // A folder git stores as a link (core.symlinks) is one index entry: Content/Fab itself, or Plugins/Marketplace/<X> itself,
+    // is reported as such an entry, under /Game/Fab or its own plugin root.
+    if (isContent && foldCase(segs[1]) === 'fab') { addContent(rel, false); continue; }
+    if (foldCase(segs[0]) === foldCase(PLUGIN_ROOTS[0]) && foldCase(segs[1] ?? '') === 'marketplace' && segs.length > 2) {
+      add(rel, rel, segs.slice(0, 3).join('/'), 'project-plugin');
+      continue;
+    }
+    for (const lp of extraLanded) {
+      if (lp.startsWith('/Game/')) {
+        if (isContent && covers(lp, contentKey(rel))) { addContent(rel, true); break; }
+      } else if (covers(lp, rel)) { add(rel, rel, lp, 'other'); break; }
+    }
+  }
   return [...files.values()].sort((a, b) => compareText(a.rel, b.rel));
 }
 
 // ---------- git and visibility
 
 /** One line of text a tool printed, without absolute paths: the project folder, home folders and any other path become placeholders. */
+/**
+ * Text that came from input data (ledger titles and licence names, file contents) with any absolute path replaced, deeply: the
+ * project folder, home folders, drive and UNC paths (redactPaths), and POSIX absolute paths other than /Game package paths.
+ */
+export function scrubUntrusted(value, projectDir = null) {
+  if (typeof value === 'string') {
+    return redactPaths(value, projectDir ? [[projectDir, '<project>']] : []).replace(/(^|[\s"'(=,;:])\/(?!Game\/)[^\s"']+/g, '$1<path>');
+  }
+  if (Array.isArray(value)) return value.map((v) => scrubUntrusted(v, projectDir));
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubUntrusted(v, projectDir)]));
+  return value;
+}
+
 export function sanitizeReason(text, projectDir = null) {
   const line = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
   const redacted = redactPaths(line, projectDir ? [[projectDir, '<project>']] : [])
@@ -207,31 +247,50 @@ const spawnReason = (r, projectDir) => (r.error
   ? (r.error.code === 'ETIMEDOUT' ? 'timed out' : sanitizeReason(r.error.code ?? r.error.message, projectDir))
   : sanitizeReason(r.stderr || r.stdout || `exit code ${r.status}`, projectDir));
 
-// English messages: gitTracking tells a folder outside any repository from a failure by git's stderr.
-const gitEnv = (env) => ({ ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANGUAGE: 'C' });
+/**
+ * The variables that select a repository, as `git rev-parse --local-env-vars` lists them (git 2.53). A caller such as a hook in a
+ * linked worktree exports an absolute GIT_DIR without GIT_WORK_TREE; inherited, it would make git take the project folder as the
+ * top of the work tree. They are dropped, so git finds the repository from the project folder alone.
+ */
+export const GIT_LOCAL_ENV = Object.freeze([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR',
+  'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE',
+  'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR',
+]);
+/** git's environment: the caller's without GIT_LOCAL_ENV (names compared in upper case, as Windows does), English messages. */
+export function gitEnv(env) {
+  const out = Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => !GIT_LOCAL_ENV.includes(k.toUpperCase())));
+  // English messages: gitTracking tells a folder outside any repository from a failure by git's stderr.
+  return { ...out, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANGUAGE: 'C' };
+}
 function git(projectDir, args, env) {
   return spawnSync('git', args, { cwd: projectDir, encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 1 << 28, env: gitEnv(env) });
 }
 
 /**
- * { state: 'tracked' | 'not-a-checkout' | 'unavailable', detail, tracked: Set of case-folded project-relative paths | null }.
- * tracked is what `git ls-files` lists (the index: staged files count), relative to the project folder, which may be a subfolder
- * of the repository. Never throws.
+ * { state: 'tracked' | 'not-a-checkout' | 'unavailable', detail, tracked: Set of case-folded project-relative paths | null,
+ * paths: the same paths as listed | [] }. tracked is what `git ls-files` lists (the index: staged files count), relative to the
+ * project folder, which may be a subfolder of the repository: listed with --full-name and the --show-prefix of the project
+ * folder stripped, so the paths do not depend on how git resolved the folder. Never throws.
  */
 export function gitTracking(projectDir, { env = process.env } = {}) {
   const probe = git(projectDir, ['rev-parse', '--is-inside-work-tree'], env);
   if (probe.error) {
     const reason = probe.error.code === 'ENOENT' ? 'git not available' : `git could not be run: ${spawnReason(probe, projectDir)}`;
-    return { state: 'unavailable', detail: reason, tracked: null };
+    return { state: 'unavailable', detail: reason, tracked: null, paths: [] };
   }
   if (probe.status !== 0) {
-    if (/not a git repository/i.test(probe.stderr ?? '')) return { state: 'not-a-checkout', detail: 'not a git checkout', tracked: new Set() };
-    return { state: 'unavailable', detail: `git could not read the checkout: ${spawnReason(probe, projectDir)}`, tracked: null };
+    if (/not a git repository/i.test(probe.stderr ?? '')) return { state: 'not-a-checkout', detail: 'not a git checkout', tracked: new Set(), paths: [] };
+    return { state: 'unavailable', detail: `git could not read the checkout: ${spawnReason(probe, projectDir)}`, tracked: null, paths: [] };
   }
-  if (probe.stdout.trim() !== 'true') return { state: 'not-a-checkout', detail: 'not inside a git work tree', tracked: new Set() };
-  const list = git(projectDir, ['ls-files', '-z'], env);
-  if (list.error || list.status !== 0) return { state: 'unavailable', detail: `git ls-files failed: ${spawnReason(list, projectDir)}`, tracked: null };
-  return { state: 'tracked', detail: 'tracked files are the ones git ls-files lists (staged files count)', tracked: new Set(list.stdout.split('\0').filter((p) => p !== '').map(foldCase)) };
+  if (probe.stdout.trim() !== 'true') return { state: 'not-a-checkout', detail: 'not inside a git work tree', tracked: new Set(), paths: [] };
+  const prefixRun = git(projectDir, ['rev-parse', '--show-prefix'], env);
+  if (prefixRun.error || prefixRun.status !== 0) return { state: 'unavailable', detail: `git rev-parse --show-prefix failed: ${spawnReason(prefixRun, projectDir)}`, tracked: null, paths: [] };
+  const prefix = prefixRun.stdout.replace(/\r?\n$/, '');
+  const list = git(projectDir, ['ls-files', '-z', '--full-name'], env);
+  if (list.error || list.status !== 0) return { state: 'unavailable', detail: `git ls-files failed: ${spawnReason(list, projectDir)}`, tracked: null, paths: [] };
+  const paths = list.stdout.split('\0').filter((p) => p !== '' && foldCase(p.slice(0, prefix.length)) === foldCase(prefix)).map((p) => p.slice(prefix.length)).filter((p) => p !== '');
+  return { state: 'tracked', detail: 'tracked files are the ones git ls-files lists (staged files count)', tracked: new Set(paths.map(foldCase)), paths };
 }
 
 /** Whether `git remote -v` text names a remote whose host is exactly github.com. */
@@ -267,7 +326,7 @@ export function detectVisibility({ projectDir, declared = null, gitState, env = 
   if (declared === 'public' || declared === 'private') return { value: declared, method: 'declared', detail: `--visibility ${declared}` };
   const unknown = (detail) => ({ value: 'unknown', method: 'detect', detail });
   if (gitState?.state === 'not-a-checkout') return unknown('not a git checkout');
-  if (gitState?.state === 'unavailable') return unknown(`git not available: ${gitState.detail}`);
+  if (gitState?.state === 'unavailable') return unknown(gitState.detail);
   const remotes = git(projectDir, ['remote', '-v'], env);
   if (remotes.error || remotes.status !== 0) return unknown(`git remote could not be read: ${spawnReason(remotes, projectDir)}`);
   if (!githubRemote(remotes.stdout)) return unknown('no GitHub remote');
@@ -368,7 +427,8 @@ export function findCopyleft(projectDir) {
 const EULA_SHARING = `Fab Standard License (EULA) section 5(a): ${CITATIONS.eula}`;
 const LEGACY_SHARING = `Epic Content License section 4: ${CITATIONS.legacy}`;
 const LICENCES_DOC = `Licenses and pricing in Fab: ${CITATIONS.licences}`;
-const citeFor = (cls) => (cls === 'legacy' ? LEGACY_SHARING : cls === 'reference-only' ? `${LICENCES_DOC}; ${EULA_SHARING}` : EULA_SHARING);
+const REFERENCE_ONLY = `Fab Standard License (EULA) section 2(d)(i) (access as a reference asset only) and section 5(a): ${CITATIONS.eula}`;
+const citeFor = (cls) => (cls === 'legacy' ? LEGACY_SHARING : cls === 'reference-only' ? REFERENCE_ONLY : EULA_SHARING);
 
 const severityRank = (s) => SEVERITIES.indexOf(s);
 /** Findings in report order: severity (error, warning, info), then code, subject and message. */
@@ -410,8 +470,8 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
 
   // Inventory and coverage
   const allLanded = ledgerEntries.flatMap((e) => e.landedPaths);
-  const files = inventoryProject(project, allLanded);
   const gitState = gitTracking(project, { env });
+  const files = inventoryProject(project, allLanded, gitState.paths);
   const isTracked = (f) => (gitState.tracked === null ? null : gitState.tracked.has(foldCase(f.rel)));
   for (const f of files) {
     f.tracked = isTracked(f);
@@ -450,20 +510,23 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
     const covered = files.filter((f) => f.entries.includes(key));
     const present = covered.length > 0;
     const trackedFiles = gitState.tracked === null ? null : covered.filter((f) => f.tracked).length;
-    const licence = licenceClass(e);
+    const licence = scrubUntrusted(licenceClass(e), project);
+    const title = e.title === null ? null : scrubUntrusted(e.title, project);
     for (const lp of e.landedPaths) {
       if (outsideProject(lp)) add('LEDGER_OUTSIDE_PROJECT', 'info', key, `The landed path ${lp} is in the engine, outside the project: not inspected.`);
-      else if (!files.some((f) => covers(lp, f.key))) add('LEDGER_PATH_ABSENT', 'info', key, `Nothing is on disk at the landed path ${lp}.`);
+      else if (!files.some((f) => covers(lp, f.key))) add('LEDGER_PATH_ABSENT', 'info', key, `Nothing is on disk or in the git index at the landed path ${lp}.`);
     }
     if (present) {
-      const what = `${e.title ? `"${e.title}" ` : ''}(${key}, ${plural(covered.length, 'file')}, ${trackedFiles === null ? 'tracking unknown' : `${trackedFiles} tracked`})`;
+      const what = `${title ? `"${title}" ` : ''}(${key}, ${plural(covered.length, 'file')}, ${trackedFiles === null ? 'tracking unknown' : `${trackedFiles} tracked`})`;
       const cls = licence.class;
       if (RESTRICTED.includes(cls) || cls === 'unknown') risky = true;
       if (RESTRICTED.includes(cls) && trackedFiles > 0) {
         if (isPublic) {
           add('FAB_RESTRICTED_PUBLIC', 'error', key, `${what} is under a restricted licence (${cls}, ${licence.basis}). ${cls === 'legacy'
             ? 'It is under the legacy Epic Content License, whose section 4 sets the limits on distributing Content'
-            : 'Fab EULA section 5(a) limits sharing Content on its own to collaborators (for example through a private repository)'}; a public repository makes it available to anyone.`, citeFor(cls));
+            : cls === 'reference-only'
+              ? 'Fab EULA section 2(d)(i) grants access as a reference asset only, and section 5(a)'
+              : 'Fab EULA section 5(a) limits sharing Content on its own to collaborators (for example through a private repository)'}; a public repository makes it available to anyone.`, citeFor(cls));
         } else if (undecidedVis) {
           add('FAB_VISIBILITY_UNDECIDED', 'warning', key, `${what} is under a restricted licence (${cls}) and is tracked, but the repository's ${visText} could not be decided as public or private: pass --visibility public|private.`, citeFor(cls));
         }
@@ -483,7 +546,7 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
         add('FAB_NOAI_UNKNOWN', 'info', key, `${what}: whether it is marked NoAI is not recorded (run GetFabListingDetails in the install run); unknown is not "allowed".`);
       }
     }
-    return { key, title: e.title, licence, aiTrainingForbidden: e.aiTrainingForbidden, present, files: covered.length, trackedFiles };
+    return { key, title, licence, aiTrainingForbidden: e.aiTrainingForbidden, present, files: covered.length, trackedFiles };
   });
 
   // Roots and unledgered content
@@ -505,19 +568,24 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
     }
     return {
       root: r.root, category: r.category, files: r.files.length, trackedFiles: tracked, untrackedFiles: tracked === null ? null : r.files.length - tracked,
+      indexOnlyFiles: r.files.filter((f) => f.indexOnly).length,
       entries: unique(r.files.flatMap((f) => f.entries)).sort(compareText),
     };
   });
 
   // Copyleft
-  const copyleft = findCopyleft(project);
+  const copyleft = scrubUntrusted(findCopyleft(project), project);
+  // Tracking unknown: whether restricted, unknown or unledgered content is committed cannot be decided.
+  if (gitState.state === 'unavailable' && risky && vis.value !== 'private') {
+    add('FAB_TRACKING_UNDECIDED', 'warning', 'git', `The project holds Fab content under a restricted or unknown licence (or unledgered) and the repository's ${visText} is not private, but whether that content is tracked could not be decided (${gitState.detail}): run the audit where git can read the checkout.`, EULA_SHARING);
+  }
   if (risky) {
     for (const c of copyleft) {
       add('FAB_COPYLEFT', 'warning', c.path, `${c.path} carries a copyleft licence (${c.marker}) in a project that holds Fab content under a restricted or unknown licence. Check it against Fab EULA section 6(a) and how this file's licence reaches the content. Whether an LGPL dynamic-linking exception applies is not decided by the audit.`, `Fab EULA section 6(a): ${CITATIONS.eula}`);
     }
   }
 
-  const sorted = sortFindings(findings);
+  const sorted = sortFindings(findings.map((f) => redactPaths(f, [[project, '<project>']])));
   const summary = Object.fromEntries(SEVERITIES.map((s) => [s, sorted.filter((f) => f.severity === s).length]));
   return {
     schema: AUDIT_SCHEMA,
