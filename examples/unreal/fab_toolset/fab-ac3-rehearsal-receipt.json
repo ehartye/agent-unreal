@@ -1,0 +1,34 @@
+{
+  "schema": "agent-unreal-fab-ac3@1",
+  "mode": "rehearsal",
+  "date": "2026-12-13",
+  "status": "not-signed-in",
+  "blockedReason": "Fab account is not signed in (SearchFabMyLibrary returned not-signed-in)",
+  "exitCode": 1,
+  "engine": {
+    "buildVersion": "5.8.3 (CL 58210709)",
+    "fabVersion": "0.0.23",
+    "embeddedPython": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+    "toolsetRegistered": true,
+    "toolCount": 6
+  },
+  "listing": null,
+  "steps": {
+    "librarySearch": {
+      "ran": true,
+      "ok": false,
+      "state": "not-signed-in",
+      "signedIn": false,
+      "error": "Not signed in to Fab. Use fab_sign_in to sign in, then try again.",
+      "resultCount": null,
+      "hasNextCursor": null,
+      "listingTypes": [],
+      "editorSeconds": 26
+    },
+    "install": null,
+    "waitAndClose": null,
+    "readbackAndLedger": null,
+    "audit": null
+  },
+  "cleanup": null
+}

@@ -235,7 +235,6 @@ export function inventoryProject(projectDir, landedPaths = [], indexPaths = []) 
 
 // ---------- git and visibility
 
-/** One line of text a tool printed, without absolute paths: the project folder, home folders and any other path become placeholders. */
 /**
  * Text that came from input data (ledger titles and licence names, file contents) with any absolute path replaced, deeply: the
  * project folder, home folders, drive and UNC paths (redactPaths), and POSIX absolute paths other than /Game package paths.
@@ -249,6 +248,7 @@ export function scrubUntrusted(value, projectDir = null) {
   return value;
 }
 
+/** One line of text a tool printed, without absolute paths: the project folder, home folders and any other path become placeholders. */
 export function sanitizeReason(text, projectDir = null) {
   const line = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
   const redacted = redactPaths(line, projectDir ? [[projectDir, '<project>']] : [])

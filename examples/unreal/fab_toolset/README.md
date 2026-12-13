@@ -609,12 +609,12 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
 | `FAB_TRACKING_UNDECIDED` | warning | git unavailable, the project holds restricted, unknown or unledgered Fab content, and visibility is not `private` |
 | `FAB_NOAI_UNKNOWN` | info | `aiTrainingForbidden` is `null`: not reported, which is not the same as `false` |
 | `LEDGER_MISSING` | info | no ledger file |
-| `LEDGER_PATH_ABSENT` | info | a landed path with nothing on disk |
+| `LEDGER_PATH_ABSENT` | info | a landed path with nothing on disk or in the git index |
 | `LEDGER_OUTSIDE_PROJECT` | info | an `Engine/Plugins/...` landed path, not inspected |
 | `NOT_A_CHECKOUT` | info | the project is not in a git work tree |
 | `FAB_SUBMODULE` | info | a submodule at, in or containing a Fab root or a ledger landed path: its files count as untracked here; audit its repository separately |
 
-- [general] Licence findings are raised only for entries whose content is in the project. An entry with nothing on disk
+- [general] Licence findings are raised only for entries whose content is in the project. An entry with nothing on disk or in the git index
   gets `LEDGER_PATH_ABSENT` and nothing else.
 - [documented] `FAB_RESTRICTED_PUBLIC`: Fab EULA section 5(a) limits sharing Content on its own to collaborators, for
   example through a private repository. A public repository makes it available to anyone, so the audit treats it as
@@ -730,8 +730,64 @@ functions, placeholder files landing, a repeat that leaves the ledger byte-ident
 the system Python against a stand-in `unreal` module, and the committed rehearsal receipt. `fab-ledger.test.mjs` covers the
 ledger format, merge and refusals. `fab-audit.test.mjs` runs the licence audit on synthetic projects in throwaway git
 repositories (placeholder files, ledgers built by `fab-ledger.mjs`, copyleft markers written at run time) through the CLI and
-its exported functions; it never asks `gh` about a real repository. `receipt-sanitize.test.mjs` checks the shared sanitiser. All of them run as part of
+its exported functions; it never asks `gh` about a real repository. `fab-ac3.test.mjs` covers the AC3 orchestrator's pre-flight
+refusals, `--rehearsal` / `not-signed-in` exit 1, non-ok install stops, polling + editor close + read-back + ledger + audit
+happy path, receipt sanitisation and the committed rehearsal receipt. `receipt-sanitize.test.mjs` checks the shared sanitiser. All of them run as part of
 `node scripts/check.mjs`.
+
+## Owner-run AC3 workflow
+
+`fab_ac3.mjs` is the single-command runner for the signed-in AC3 evidence run (library search, explicit install, read-back,
+provenance ledger and licence-compliance audit) and its unauthenticated `--rehearsal`. Wrapping `fab_ac3.mjs` as the one
+command inside `with-engine-lock.ps1` keeps the shared Job alive while Step 2's kept editor finishes downloading and Step 3
+polls `fab_readback.mjs --no-editor`, then closes that editor before Step 4's editor read-back and Step 5's audit.
+
+### Unauthenticated rehearsal
+
+```powershell
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_ac3.mjs `
+  --engine "C:/Program Files/Epic Games/UE_5.8" `
+  --project "<temp-dir>/Ac3Rehearsal.uproject" `
+  --out "<temp-evidence-dir>" `
+  --receipt examples/unreal/fab_toolset/fab-ac3-rehearsal-receipt.json `
+  --rehearsal
+```
+
+- [general] `--rehearsal` runs Step 1 (`SearchFabMyLibrary`) only and never installs. When the editor is not signed in, it
+  classifies `not-signed-in` as itself, writes a sanitised ASCII receipt (`agent-unreal-fab-ac3@1`, `status: "not-signed-in"`),
+  prints sign-in instructions (`Fab.Login` / Fab tab) to stderr and exits `1`.
+- [tested] Rehearsed on UE 5.8 (`fab-ac3-rehearsal-receipt.json`): `SearchFabMyLibrary` ran through `FabToolset.FabToolset`,
+  returned `not-signed-in` with exit `1`, and left zero surviving `UnrealEditor` processes after cleanup.
+
+### Signed-in owner run
+
+Sign in to Fab inside Unreal Editor first (`Fab.Login` or the Fab tab), close the editor, and run one command against a
+scratch UE 5.8 project whose `.uproject` enables `PythonScriptPlugin`, `ToolsetRegistry` and `Fab` (with `--out` outside the
+project folder):
+
+```powershell
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_ac3.mjs `
+  --engine "C:/Program Files/Epic Games/UE_5.8" `
+  --project "<path/to/Scratch.uproject>" `
+  --out "<evidence-dir-outside-project>" `
+  --listing-id "<free-listing-uuid>" `
+  --asset-format glb `
+  --visibility private `
+  --poll-seconds 300
+```
+
+- [general] For `unreal-engine` listings, also pass `--engine-version UE_5.8 --distribution-method asset_pack` (or
+  `code_plugin`). Optional `--title`, `--file-id`, `--library-keywords`, `--ledger` and `--credits` are forwarded to the
+  underlying steps.
+- [general] Flow: pre-flight (refuses exit `2` on invalid flags, `--out`/`--receipt` inside the project folder, missing
+  project plugins or missing engine) -> Step 1 `SearchFabMyLibrary` (stops exit `1` on `not-signed-in` or error) -> Step 2
+  `GetFabListingDetails` + `SearchFabMyLibrary` + `InstallFabListing` (stops exit `1` on `choose-file`, `not-owned`,
+  `eula-not-accepted`, `already-in-progress` or error) -> Step 3 polls `fab_readback.mjs --no-editor` until `landed` and
+  unchanged for `--settle-seconds` (default 10 s), then closes the kept editor -> Step 4 `fab_readback.mjs --ledger` ->
+  Step 5 `fab_audit.mjs`.
+- [general] Raw reports and editor logs stay in `--out` (do not commit them). The sanitised ASCII receipt
+  (`--receipt`, default `<out>/fab-ac3-receipt.json`) strips machine paths and refuses to write if any seller-written string
+  or machine term leaks into it.
 
 ## Not covered
 
