@@ -612,13 +612,13 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
 | `LEDGER_PATH_ABSENT` | info | a landed path with nothing on disk |
 | `LEDGER_OUTSIDE_PROJECT` | info | an `Engine/Plugins/...` landed path, not inspected |
 | `NOT_A_CHECKOUT` | info | the project is not in a git work tree |
+| `FAB_SUBMODULE` | info | a submodule at, in or containing a Fab root or a ledger landed path: its files count as untracked here; audit its repository separately |
 
 - [general] Licence findings are raised only for entries whose content is in the project. An entry with nothing on disk
   gets `LEDGER_PATH_ABSENT` and nothing else.
 - [documented] `FAB_RESTRICTED_PUBLIC`: Fab EULA section 5(a) limits sharing Content on its own to collaborators, for
   example through a private repository. A public repository makes it available to anyone, so the audit treats it as
   beyond that limit; it does not claim the EULA names public repositories. Legacy content cites the Epic Content License, section 4.
-  Reference-only content cites Fab EULA section 2(d)(i), access as a reference asset only, together with section 5(a).
   Reference-only content cites Fab EULA section 2(d)(i), access as a reference asset only, together with section 5(a).
 - [documented] `FAB_NOAI`: the Fab EULA bars using such content as datasets, development or training inputs for Generative
   AI Programs (section 6, General Restrictions (vii); the term is defined in section 16(l)). The Fab Terms of Service,
@@ -656,7 +656,8 @@ node examples/unreal/fab_toolset/fab_audit.mjs --project <dir | path/to/X.uproje
   of the line.
 - [general] Tracking is read from the index. Content removed with `git rm --cached` but still in `HEAD` or older commits is
   not seen. Content in a submodule or nested checkout counts as untracked: the outer repository holds only a gitlink, and the
-  inner repository's visibility may differ.
+  inner repository's visibility may differ. Gitlinks (mode 160000 in `git ls-files --stage`) are never taken as files; a
+  submodule that touches Fab content is named in a `FAB_SUBMODULE` info finding.
 - [general] Visibility detection recognises `github.com` remotes only; `ssh.github.com` (SSH over port 443) and other hosts
   give `unknown`. With several remotes, `gh` reports its default repository, which may not be the one you push to: pass
   `--visibility` when that matters.

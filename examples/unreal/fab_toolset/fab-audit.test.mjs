@@ -14,7 +14,7 @@ import { makeRecord } from './fab-driver-checks.mjs';
 import { pythonOk } from './fab-driver-fixtures.mjs';
 import { LEDGER_SCHEMA, buildEntry, serializeLedger } from './fab-ledger.mjs';
 import {
-  AUDIT_SCHEMA, CITATIONS, detectVisibility, findCopyleft, ghVisibility, githubRemote, gitTracking, inventoryProject, licenceClass, runAudit,
+  AUDIT_SCHEMA, CITATIONS, touchesFab, detectVisibility, findCopyleft, ghVisibility, githubRemote, gitTracking, inventoryProject, licenceClass, runAudit,
   sanitizeReason, sortFindings, spdxMarker,
 } from './fab-audit-checks.mjs';
 
@@ -417,6 +417,25 @@ test('a linked folder under Content/Fab: the walk does not follow it, the index 
   }
 });
 
+test('a submodule under Content/Fab: the gitlink is not a tracked file; its files count as untracked, with FAB_SUBMODULE (exit 0 in public)', (t) => {
+  const root = tempRoot(t);
+  const source = join(root, 'rock-source');
+  write(source, 'SM_Rock.uasset');
+  initRepo(source);
+  commitAll(source);
+  const dir = makeProject(root);
+  writeLedger(dir, [entry({ listingId: ID.rock, landed: ['/Game/Fab/Rock/SM_Rock'], held: ['personal'], ai: false })]);
+  initRepo(dir);
+  gitIn(dir, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'Content/Fab/Rock']);
+  commitAll(dir);
+  assert.match(gitIn(dir, ['ls-files', '--stage', '--', 'Content/Fab/Rock']), /^160000 /, 'git stores a gitlink');
+  const r = audit(['--project', dir, '--visibility', 'public']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(codes(r.doc, 'error'), []);
+  assert.deepEqual(find(r.doc, 'FAB_SUBMODULE').map((f) => [f.subject, f.severity]), [['Content/Fab/Rock', 'info']]);
+  assert.deepEqual(r.doc.content, [{ root: '/Game/Fab/Rock', category: 'fab-generic', files: 1, trackedFiles: 0, untrackedFiles: 1, indexOnlyFiles: 0, entries: [`${ID.rock}:glb`] }]);
+});
+
 test('a caller\'s GIT_DIR (a hook in a linked worktree) does not change the result for a project in a repository subfolder', (t) => {
   const root = tempRoot(t);
   initRepo(root);
@@ -739,6 +758,17 @@ test('inventory: every file under the Fab roots, any extension; a file right in 
     ['Plugins/marketplace/Bar/Bar.uplugin', 'Plugins/marketplace/Bar/Bar.uplugin', 'Plugins/marketplace/Bar'],
   ]);
   assert.deepEqual(inventoryProject(dir, ['Plugins/Other/Baz']).map((f) => f.root).filter((r) => r.includes('Other')), ['Plugins/Other/Baz']);
+});
+
+test('touchesFab: a folder at, in or around a Fab root or a landed path', () => {
+  assert.equal(touchesFab('Content/Fab'), true);
+  assert.equal(touchesFab('Content/fab/Rock'), true);
+  assert.equal(touchesFab('Content'), true);
+  assert.equal(touchesFab('Plugins/Marketplace/Foo'), true);
+  assert.equal(touchesFab('Content/MyPack', ['/Game/MyPack/Maps/Demo']), true);
+  assert.equal(touchesFab('Content/MyPack/Maps', ['/Game/MyPack']), true);
+  assert.equal(touchesFab('Content/Other'), false);
+  assert.equal(touchesFab('ThirdParty/lib', ['Engine/Plugins/Marketplace/X']), false);
 });
 
 test('sortFindings: error, warning, info, then code and subject', () => {

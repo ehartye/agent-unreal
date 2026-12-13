@@ -146,6 +146,18 @@ const inFabScope = (lp) => {
 const outsideProject = (lp) => lp.startsWith('Engine/');
 
 /**
+ * Whether a project-relative folder holds or lies in Fab content: it is, contains or lies under Content/<fab> or
+ * Plugins/<marketplace>, or it is, contains or lies under a ledger landed path in the project.
+ */
+export function touchesFab(rel, landedPaths = []) {
+  const segs = rel.split('/');
+  if (foldCase(segs[0]) === 'content' && (segs.length === 1 || foldCase(segs[1]) === 'fab')) return true;
+  if (foldCase(segs[0]) === foldCase(PLUGIN_ROOTS[0]) && (segs.length === 1 || foldCase(segs[1]) === 'marketplace')) return true;
+  const key = foldCase(segs[0]) === 'content' ? `/Game/${segs.slice(1).join('/')}` : rel;
+  return landedPaths.some((lp) => !outsideProject(lp) && (covers(lp, key) || covers(key, lp)));
+}
+
+/**
  * The Fab content of a project: [{ rel, key, root, category, indexOnly }], rel project-relative with '/', key the package path
  * (content) or the project-relative path (plugins), sorted by rel.
  *   1. every file under Content/<fab> (root by classifyRoot; a file right in Content/Fab is under /Game/Fab)
@@ -204,8 +216,9 @@ export function inventoryProject(projectDir, landedPaths = [], indexPaths = []) 
     const segs = rel.split('/');
     if (segs.some((s) => foldCase(s) === '.git')) continue;
     const isContent = foldCase(segs[0]) === 'content' && segs.length > 1;
-    // A folder git stores as a link (core.symlinks) is one index entry: Content/Fab itself, or Plugins/Marketplace/<X> itself,
-    // is reported as such an entry, under /Game/Fab or its own plugin root.
+    // A folder git stores as a link (core.symlinks) is one index entry, keyed like a file: a link at Content/Fab/<Name> is
+    // /Game/Fab/<Name> (grouped under /Game/Fab), a link at Content/Fab itself is /Game/Fab (grouped under /Game), and a link at
+    // Plugins/Marketplace/<X> is grouped under its own plugin root.
     if (isContent && foldCase(segs[1]) === 'fab') { addContent(rel, false); continue; }
     if (foldCase(segs[0]) === foldCase(PLUGIN_ROOTS[0]) && foldCase(segs[1] ?? '') === 'marketplace' && segs.length > 2) {
       add(rel, rel, segs.slice(0, 3).join('/'), 'project-plugin');
@@ -269,7 +282,7 @@ function git(projectDir, args, env) {
 
 /**
  * { state: 'tracked' | 'not-a-checkout' | 'unavailable', detail, tracked: Set of case-folded project-relative paths | null,
- * paths: the same paths as listed | [] }. tracked is what `git ls-files` lists (the index: staged files count), relative to the
+ * paths: the same paths as listed | [], submodules: the project-relative paths of gitlinks (mode 160000), kept out of both }. tracked is what `git ls-files` lists (the index: staged files count), relative to the
  * project folder, which may be a subfolder of the repository: listed with --full-name and the --show-prefix of the project
  * folder stripped, so the paths do not depend on how git resolved the folder. Never throws.
  */
@@ -277,20 +290,29 @@ export function gitTracking(projectDir, { env = process.env } = {}) {
   const probe = git(projectDir, ['rev-parse', '--is-inside-work-tree'], env);
   if (probe.error) {
     const reason = probe.error.code === 'ENOENT' ? 'git not available' : `git could not be run: ${spawnReason(probe, projectDir)}`;
-    return { state: 'unavailable', detail: reason, tracked: null, paths: [] };
+    return { state: 'unavailable', detail: reason, tracked: null, paths: [], submodules: [] };
   }
   if (probe.status !== 0) {
-    if (/not a git repository/i.test(probe.stderr ?? '')) return { state: 'not-a-checkout', detail: 'not a git checkout', tracked: new Set(), paths: [] };
-    return { state: 'unavailable', detail: `git could not read the checkout: ${spawnReason(probe, projectDir)}`, tracked: null, paths: [] };
+    if (/not a git repository/i.test(probe.stderr ?? '')) return { state: 'not-a-checkout', detail: 'not a git checkout', tracked: new Set(), paths: [], submodules: [] };
+    return { state: 'unavailable', detail: `git could not read the checkout: ${spawnReason(probe, projectDir)}`, tracked: null, paths: [], submodules: [] };
   }
-  if (probe.stdout.trim() !== 'true') return { state: 'not-a-checkout', detail: 'not inside a git work tree', tracked: new Set(), paths: [] };
+  if (probe.stdout.trim() !== 'true') return { state: 'not-a-checkout', detail: 'not inside a git work tree', tracked: new Set(), paths: [], submodules: [] };
   const prefixRun = git(projectDir, ['rev-parse', '--show-prefix'], env);
-  if (prefixRun.error || prefixRun.status !== 0) return { state: 'unavailable', detail: `git rev-parse --show-prefix failed: ${spawnReason(prefixRun, projectDir)}`, tracked: null, paths: [] };
+  if (prefixRun.error || prefixRun.status !== 0) return { state: 'unavailable', detail: `git rev-parse --show-prefix failed: ${spawnReason(prefixRun, projectDir)}`, tracked: null, paths: [], submodules: [] };
   const prefix = prefixRun.stdout.replace(/\r?\n$/, '');
-  const list = git(projectDir, ['ls-files', '-z', '--full-name'], env);
-  if (list.error || list.status !== 0) return { state: 'unavailable', detail: `git ls-files failed: ${spawnReason(list, projectDir)}`, tracked: null, paths: [] };
-  const paths = list.stdout.split('\0').filter((p) => p !== '' && foldCase(p.slice(0, prefix.length)) === foldCase(prefix)).map((p) => p.slice(prefix.length)).filter((p) => p !== '');
-  return { state: 'tracked', detail: 'tracked files are the ones git ls-files lists (staged files count)', tracked: new Set(paths.map(foldCase)), paths };
+  // --stage gives each entry's mode: a submodule is a gitlink (160000), not a file of this repository, and is set apart.
+  const list = git(projectDir, ['ls-files', '-z', '--full-name', '--stage'], env);
+  if (list.error || list.status !== 0) return { state: 'unavailable', detail: `git ls-files failed: ${spawnReason(list, projectDir)}`, tracked: null, paths: [], submodules: [] };
+  const paths = new Set();
+  const submodules = new Set();
+  for (const record of list.stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const full = record.slice(tab + 1);
+    if (foldCase(full.slice(0, prefix.length)) !== foldCase(prefix) || full.length === prefix.length) continue;
+    (record.startsWith('160000 ') ? submodules : paths).add(full.slice(prefix.length));
+  }
+  return { state: 'tracked', detail: 'tracked files are the ones git ls-files lists (staged files count)', tracked: new Set([...paths].map(foldCase)), paths: [...paths], submodules: [...submodules].sort(compareText) };
 }
 
 /** Whether `git remote -v` text names a remote whose host is exactly github.com. */
@@ -484,6 +506,9 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
   }
   if (gitState.state === 'unavailable') add('GIT_UNAVAILABLE', 'warning', 'git', `Whether Fab content is tracked could not be decided: ${gitState.detail}.`);
   if (gitState.state === 'not-a-checkout') add('NOT_A_CHECKOUT', 'info', 'git', 'The project is not in a git work tree: no Fab content is tracked.');
+  for (const sub of (gitState.submodules ?? []).filter((p) => touchesFab(p, allLanded))) {
+    add('FAB_SUBMODULE', 'info', sub, `${sub} is a submodule: its files are not tracked by this repository and count as untracked here. Its repository and visibility may differ: audit it separately.`);
+  }
 
   const vis = detectVisibility({ projectDir: project, declared: visibility, gitState, env, ghCommand });
   const isPublic = vis.value === 'public';
@@ -525,7 +550,7 @@ export function runAudit({ projectDir, uprojectName, ledgerPath = null, visibili
           add('FAB_RESTRICTED_PUBLIC', 'error', key, `${what} is under a restricted licence (${cls}, ${licence.basis}). ${cls === 'legacy'
             ? 'It is under the legacy Epic Content License, whose section 4 sets the limits on distributing Content'
             : cls === 'reference-only'
-              ? 'Fab EULA section 2(d)(i) grants access as a reference asset only, and section 5(a)'
+              ? 'Fab EULA section 2(d)(i) grants access as a reference asset only, and section 5(a) limits sharing Content on its own to collaborators'
               : 'Fab EULA section 5(a) limits sharing Content on its own to collaborators (for example through a private repository)'}; a public repository makes it available to anyone.`, citeFor(cls));
         } else if (undecidedVis) {
           add('FAB_VISIBILITY_UNDECIDED', 'warning', key, `${what} is under a restricted licence (${cls}) and is tracked, but the repository's ${visText} could not be decided as public or private: pass --visibility public|private.`, citeFor(cls));
