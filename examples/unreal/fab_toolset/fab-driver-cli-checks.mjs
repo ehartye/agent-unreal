@@ -183,6 +183,17 @@ export function expectsEditorOpen(plan, report) {
 }
 
 /**
+ * The read-back's before snapshot for an executed run: { readback: { before: snapshot() } } when the plan installs (keepsEditorOpen),
+ * else {} (a read-only plan installs nothing, so it carries no snapshot and `snapshot` is not called). fab_driver.mjs calls this after
+ * every pre-launch refusal and before it starts the editor, so the snapshot cannot hold anything the install wrote; spread the result
+ * into the run output. `snapshot` is fab-readback-checks.mjs snapshotProject bound to the project and engine: it holds no absolute
+ * path. fab_readback.mjs reads `readback.before` from the run file when no --before is given.
+ */
+export function readbackBefore(plan, snapshot) {
+  return keepsEditorOpen(plan) ? { readback: { before: snapshot() } } : {};
+}
+
+/**
  * One makeRecord per planned call, in plan order, from the adapter's raw report. A call missing from the report (refused plan,
  * crash, timeout), or a report entry whose tool is not the planned one, has no result and records as incomplete; an entry that
  * says it timed out or got no result is never complete; a skipped step records as not-run.
@@ -256,22 +267,28 @@ export function canonicalPath(path, realpath, pathApi) {
   }
 }
 
+/** The flag each output kind is given as: fab_driver.mjs --report and --logs, fab_readback.mjs --out, --ledger and --logs. */
+export const OUTPUT_FLAGS = Object.freeze({ report: '--report', logs: '--logs', out: '--out', ledger: '--ledger' });
+
 /**
- * Why `--report` (kind 'report', a file) or `--logs` (kind 'logs', a folder) must not be used, or null. `path` and `uproject` are
+ * Why an output path must not be used, or null. Kinds: 'report' (fab_driver.mjs --report, a file), 'logs' (a folder), 'out'
+ * (fab_readback.mjs --out, a file) and 'ledger' (fab_readback.mjs --ledger, the provenance ledger file). `path` and `uproject` are
  * absolute (path.resolve) and, for the containment rules, canonical (canonicalPath; the caller resolves them on the disk);
  * `existing` is what is there now: null when nothing is, else { isDirectory, text } (text: the file's contents, for a file).
- * Refused: a path in a form outputPathFormProblem refuses, the .uproject itself or any .uproject file, the project folder itself
- * (--logs), anything inside the project's Content, Config, Source or Plugins folder, a report path that is a folder or an existing
- * file that is not a previous driver output (REPORT_SCHEMAS), and a logs path that is an existing file. Paths compare ignoring
- * slash style, and ignoring case when `ignoreCase` (default: on Windows). Pure: the caller reads the disk.
+ * Refused: a path in a form outputPathFormProblem refuses, the .uproject itself or (every file kind) any .uproject file, the
+ * project folder itself (--logs), anything inside the project's Content, Config, Source or Plugins folder, a file path that is a
+ * folder, a report or out path naming an existing file that is not an earlier output it may replace (`overwritable`: schemas,
+ * default REPORT_SCHEMAS), and a logs path that is an existing file. An existing ledger file is not judged here: fab-ledger.mjs
+ * readLedger refuses anything that is not a ledger and leaves it as it is. Paths compare ignoring slash style, and ignoring case
+ * when `ignoreCase` (default: on Windows). Pure: the caller reads the disk.
  */
-export function outputPathProblem({ path, uproject = null, kind, existing = null, ignoreCase = process.platform === 'win32' }) {
+export function outputPathProblem({ path, uproject = null, kind, existing = null, overwritable = REPORT_SCHEMAS, ignoreCase = process.platform === 'win32' }) {
   const norm = (p) => { const t = String(p).replace(/[\\/]+/g, '/').replace(/\/$/, ''); return ignoreCase ? t.toLowerCase() : t; };
-  const flag = kind === 'logs' ? '--logs' : '--report';
+  const flag = OUTPUT_FLAGS[kind] ?? '--report';
   const form = outputPathFormProblem(path, flag);
   if (form) return form;
   const target = norm(path);
-  if (kind === 'report' && target.toLowerCase().endsWith('.uproject')) return `${flag} may not be a .uproject file: ${path}`;
+  if (kind !== 'logs' && target.toLowerCase().endsWith('.uproject')) return `${flag} may not be a .uproject file: ${path}`;
   if (uproject) {
     if (target === norm(uproject)) return `${flag} is the project's .uproject; the driver never writes the project file`;
     const root = norm(uproject).replace(/\/[^/]*$/, '');
@@ -284,9 +301,11 @@ export function outputPathProblem({ path, uproject = null, kind, existing = null
   if (!existing) return null;
   if (kind === 'logs') return existing.isDirectory ? null : `${flag} names an existing file, not a folder: ${path}`;
   if (existing.isDirectory) return `${flag} names an existing folder: ${path}`;
+  if (kind === 'ledger') return null;
   let previous;
   try { previous = JSON.parse(String(existing.text ?? '').replace(/^\uFEFF/, '')); } catch { previous = null; }
-  if (!REPORT_SCHEMAS.includes(previous?.schema)) return `${flag} names an existing file that is not an earlier output of this driver; refusing to overwrite it: ${path}`;
+  const what = kind === 'out' ? 'fab_readback.mjs' : 'this driver';
+  if (!overwritable.includes(previous?.schema)) return `${flag} names an existing file that is not an earlier output of ${what}; refusing to overwrite it: ${path}`;
   return null;
 }
 

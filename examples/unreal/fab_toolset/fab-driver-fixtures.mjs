@@ -77,6 +77,17 @@ export const listingDetail = () => ({
   tags: [], licenses: [], free: true,
 });
 
+/**
+ * get_fab_listing_details with the provenance fields the ledger keeps: fabUrl, sent only when non-empty (FTJ:1064-1067), and the two
+ * AI flags, always sent (FTJ:1076-1077); licences [{ name, licenseId, free }] (FTJ:232-252). The url is a placeholder with a query and
+ * a fragment, so a test can check it is kept byte-exact.
+ */
+export const listingDetailWithProvenance = (listingId = IDS.listing) => ({
+  ...listingDetail(), listingId, seller: 'Synthetic Seller',
+  licenses: [{ name: 'Synthetic licence', licenseId: 'synthetic-licence', free: true }],
+  fabUrl: `https://www.fab.com/listings/${listingId}?synthetic=1#placeholder`, aiTrainingForbidden: true, aiGenerated: false,
+});
+
 /** install_fab_listing, status handed-to-editor with kind (FTJ:876-909). */
 export const installStarted = (kind = 'content') => ({
   listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.6', title: 'Synthetic listing one', status: 'handed-to-editor', kind,

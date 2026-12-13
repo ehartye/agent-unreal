@@ -1,0 +1,345 @@
+{
+  "schema": "agent-unreal-fab-readback-rehearsal@1",
+  "label": "rehearsal: engine sample content placed by script, not a Fab install",
+  "date": "2026-12-13",
+  "entryPoint": "examples/unreal/fab_toolset/fab_readback.mjs",
+  "engine": {
+    "buildVersion": "5.8.3 (CL 58210709)",
+    "reportedBySetupEditor": "5.8.4-58210709+++UE5+Release-5.8",
+    "reportedByReadbackEditor": "5.8.4-58210709+++UE5+Release-5.8",
+    "distribution": "installed Launcher binary engine"
+  },
+  "embeddedPython": {
+    "setupSession": "3.11.8",
+    "readbackSession": "3.11.8"
+  },
+  "project": {
+    "location": "<tmp>\\fab-readback-proof-<random>",
+    "plugins": [
+      "PythonScriptPlugin",
+      "EditorScriptingUtilities"
+    ]
+  },
+  "syntheticInstall": {
+    "label": "synthetic: built by fab_readback_proof.mjs, no Fab call; the results are invented, shaped as FabToolsetJson.cpp writes them",
+    "listingId": "00000000-0000-0000-0000-0000000000e1",
+    "assetFormat": "glb",
+    "tools": [
+      "GetFabListingDetails",
+      "InstallFabListing"
+    ],
+    "states": [
+      "ok",
+      "install-started"
+    ],
+    "expectedRoot": "/Game/Fab/ReadbackRehearsal",
+    "beforeSnapshotFiles": 0,
+    "beforeSnapshotFrom": "readbackBefore in the run file"
+  },
+  "setup": {
+    "label": "rehearsal: engine sample content placed by script, not a Fab install",
+    "editor": {
+      "exit": 0,
+      "timedOut": false,
+      "launched": true,
+      "seconds": 17
+    },
+    "created": [
+      {
+        "from": "/Engine/BasicShapes/Cube",
+        "package": "/Game/Fab/ReadbackRehearsal/SM_RehearsalCube",
+        "class": "StaticMesh",
+        "saved": true
+      },
+      {
+        "from": "/Engine/BasicShapes/BasicShapeMaterial",
+        "package": "/Game/Fab/ReadbackRehearsal/M_RehearsalShape",
+        "class": "Material",
+        "saved": true
+      },
+      {
+        "from": "/Engine/BasicShapes/BasicShapeMaterial_Inst",
+        "package": "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape",
+        "class": "MaterialInstanceConstant",
+        "saved": true
+      }
+    ],
+    "problems": 0,
+    "raisedError": false,
+    "uassetFilesOnDisk": 3
+  },
+  "landed": {
+    "label": "rehearsal: engine sample content placed by script, not a Fab install",
+    "command": [
+      "node",
+      "examples/unreal/fab_toolset/fab_readback.mjs",
+      "--project",
+      "<project>\\FabReadbackRehearsal.uproject",
+      "--install-record",
+      "<logs>\\run.json",
+      "--engine",
+      "<engine>",
+      "--ledger",
+      "<logs>\\ledger\\FabLedger.json",
+      "--logs",
+      "<logs>\\readback-editor",
+      "--timeout",
+      "900"
+    ],
+    "exitCode": 0,
+    "readback": {
+      "schema": "agent-unreal-fab-readback@1",
+      "state": "landed",
+      "completionSignal": "none",
+      "listingId": "00000000-0000-0000-0000-0000000000e1",
+      "assetFormat": "glb",
+      "kind": "content",
+      "snapshots": {
+        "before": {
+          "files": 0
+        },
+        "after": {
+          "files": 3
+        }
+      },
+      "expectedRoots": [
+        "/Game/Fab/ReadbackRehearsal"
+      ],
+      "landedPaths": [
+        "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape",
+        "/Game/Fab/ReadbackRehearsal/M_RehearsalShape",
+        "/Game/Fab/ReadbackRehearsal/SM_RehearsalCube"
+      ],
+      "roots": [
+        {
+          "root": "/Game/Fab/ReadbackRehearsal",
+          "category": "fab-generic",
+          "added": 3,
+          "changed": 0
+        }
+      ],
+      "counts": {
+        "added": 3,
+        "changed": 0,
+        "removed": 0
+      },
+      "classes": {
+        "MaterialInstanceConstant": 1,
+        "Material": 1,
+        "StaticMesh": 1
+      },
+      "meshes": [
+        {
+          "fieldsPresent": [
+            "allowCpuAccess",
+            "asset",
+            "boundsCm",
+            "collisionTraceFlag",
+            "doubleSidedCollision",
+            "fullPrecisionUvs",
+            "hasVertexColors",
+            "materialSlots",
+            "naniteEnabled",
+            "node",
+            "readFrom",
+            "renamedFrom",
+            "requested",
+            "uvChannels",
+            "vertices"
+          ],
+          "unreadable": [],
+          "facts": {
+            "asset": "/Game/Fab/ReadbackRehearsal/SM_RehearsalCube.SM_RehearsalCube",
+            "requested": null,
+            "node": null,
+            "renamedFrom": null,
+            "readFrom": "loaded-asset (fab read-back, separate editor session)",
+            "naniteEnabled": false,
+            "fullPrecisionUvs": false,
+            "allowCpuAccess": false,
+            "collisionTraceFlag": "CTF_USE_DEFAULT",
+            "doubleSidedCollision": false,
+            "materialSlots": [
+              "/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"
+            ],
+            "hasVertexColors": false,
+            "uvChannels": 2,
+            "vertices": 54,
+            "boundsCm": {
+              "min": [
+                -50,
+                -50,
+                -50
+              ],
+              "max": [
+                50,
+                50,
+                50
+              ]
+            }
+          }
+        }
+      ],
+      "materials": [
+        {
+          "class": "MaterialInstanceConstant",
+          "fieldsPresent": [
+            "asset",
+            "class",
+            "parent",
+            "scalar_parameters"
+          ],
+          "facts": {
+            "asset": "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape.MI_RehearsalShape",
+            "class": "MaterialInstanceConstant",
+            "parent": "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial",
+            "scalar_parameters": {
+              "Roughness": 0.10000000149011612,
+              "RefractionDepthBias": 0
+            }
+          }
+        },
+        {
+          "class": "Material",
+          "fieldsPresent": [
+            "asset",
+            "blend_mode",
+            "class",
+            "shading_model",
+            "two_sided",
+            "used_with_nanite",
+            "used_with_niagara_mesh_particles",
+            "used_with_niagara_ribbons",
+            "used_with_niagara_sprites"
+          ],
+          "facts": {
+            "asset": "/Game/Fab/ReadbackRehearsal/M_RehearsalShape.M_RehearsalShape",
+            "class": "Material",
+            "blend_mode": "BLEND_OPAQUE",
+            "shading_model": "MSM_DEFAULT_LIT",
+            "two_sided": false,
+            "used_with_nanite": true,
+            "used_with_niagara_sprites": false,
+            "used_with_niagara_ribbons": false,
+            "used_with_niagara_mesh_particles": false
+          }
+        }
+      ],
+      "problems": {
+        "count": 0,
+        "fromEditor": 0
+      }
+    },
+    "editorReport": {
+      "written": true,
+      "refused": null,
+      "raisedError": false,
+      "missing": 0,
+      "nativeReadBackLoaded": true,
+      "assetProbeLoaded": true
+    },
+    "ledger": {
+      "action": "created",
+      "entries": 1,
+      "readbackState": "landed",
+      "landedPaths": [
+        "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape",
+        "/Game/Fab/ReadbackRehearsal/M_RehearsalShape",
+        "/Game/Fab/ReadbackRehearsal/SM_RehearsalCube"
+      ],
+      "installState": "install-started",
+      "aiTrainingForbidden": true,
+      "aiGenerated": false,
+      "fabUrlKeptExactly": true,
+      "sources": {
+        "fabUrl": "GetFabListingDetails",
+        "title": "GetFabListingDetails",
+        "seller": "GetFabListingDetails",
+        "listingType": "GetFabListingDetails",
+        "licenses": "GetFabListingDetails",
+        "aiTrainingForbidden": "GetFabListingDetails",
+        "aiGenerated": "GetFabListingDetails",
+        "kind": "InstallFabListing"
+      },
+      "absent": [
+        "distributionMethod",
+        "engineVersion",
+        "sellerId"
+      ]
+    }
+  },
+  "repeat": {
+    "exitCode": 0,
+    "ledgerAction": "unchanged",
+    "ledgerByteIdentical": true
+  },
+  "nothingLanded": {
+    "how": "a snapshot of now as --before, so before equals after",
+    "snapshotExitCode": 0,
+    "exitCode": 1,
+    "readback": {
+      "schema": "agent-unreal-fab-readback@1",
+      "state": "nothing-landed",
+      "completionSignal": "none",
+      "listingId": "00000000-0000-0000-0000-0000000000e1",
+      "assetFormat": "glb",
+      "kind": "content",
+      "snapshots": {
+        "before": {
+          "files": 3
+        },
+        "after": {
+          "files": 3
+        }
+      },
+      "expectedRoots": [
+        "/Game/Fab/ReadbackRehearsal"
+      ],
+      "landedPaths": [],
+      "roots": [],
+      "counts": {
+        "added": 0,
+        "changed": 0,
+        "removed": 0
+      },
+      "classes": null,
+      "meshes": null,
+      "materials": null,
+      "problems": {
+        "count": 1,
+        "fromEditor": 0
+      }
+    },
+    "ledger": {
+      "action": "created",
+      "entries": 1,
+      "readbackState": "nothing-landed",
+      "landedPaths": [],
+      "installState": "install-started",
+      "aiTrainingForbidden": true,
+      "aiGenerated": false,
+      "fabUrlKeptExactly": true,
+      "sources": {
+        "fabUrl": "GetFabListingDetails",
+        "title": "GetFabListingDetails",
+        "seller": "GetFabListingDetails",
+        "listingType": "GetFabListingDetails",
+        "licenses": "GetFabListingDetails",
+        "aiTrainingForbidden": "GetFabListingDetails",
+        "aiGenerated": "GetFabListingDetails",
+        "kind": "InstallFabListing"
+      },
+      "absent": [
+        "distributionMethod",
+        "engineVersion",
+        "sellerId"
+      ]
+    }
+  },
+  "cleanup": {
+    "projectRemoved": true,
+    "leftoverProcesses": 0,
+    "unrealEditorProcessesBefore": 0,
+    "unrealEditorProcessesAfter": 0
+  }
+}

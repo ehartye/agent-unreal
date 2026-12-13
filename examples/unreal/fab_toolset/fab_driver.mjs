@@ -22,6 +22,11 @@
 // drive letter (an alternate data stream) and a name ending in '.' or a space.
 // The report holds absolute paths and the full seller-written results: do not commit it.
 //
+// A plan with an InstallFabListing call also carries readback.before in its output: a snapshot of the project's Content packages,
+// its plugins and the engine's Marketplace plugins (fab-readback-checks.mjs snapshotProject, no absolute path), taken after every
+// refusal and before the editor starts. fab_readback.mjs --install-record <this output> diffs against it later. A read-only plan
+// has no readback key.
+//
 // Editor lifecycle: the adapter quits the editor after the report unless an InstallFabListing call actually handed a download to
 // it (report.editorStaysOpen), since a quit would abort that download. Then this returns once the report is written, leaves the
 // editor open and does not delete --logs (the editor still writes its log there); reading back what landed is a separate step.
@@ -38,8 +43,9 @@ import nodePath, { dirname, join, resolve } from 'node:path';
 import { buildStampedPlan, editorEnv, launchArgs } from './fab-driver-plan.mjs';
 import {
   EXIT, RUN_SCHEMA, USAGE, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen, outputPathFormProblem, outputPathProblem, parseCliArgs,
-  runExitCode, runRecords,
+  readbackBefore, runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
+import { snapshotProject } from './fab-readback-checks.mjs';
 
 const say = (line) => process.stderr.write(`${line}\n`);
 const emit = (out, reportPath) => {
@@ -120,7 +126,13 @@ const engineInfo = {
 const script = join(import.meta.dirname, 'fab_driver.py');
 try { launchArgs({ uproject, script, log: 'check' }); } catch (e) { refuse(e.message); }
 
-// 5. Launch.
+// 5. The read-back's before snapshot (readbackBefore): for a plan that installs, the project's packages and plugins and the engine's
+// Marketplace plugins as they are before the editor starts, so fab_readback.mjs can later tell what the install added. Taken after
+// every refusal above and before anything is written or launched. It holds no absolute path.
+const readback = readbackBefore(plan, () => snapshotProject({ projectDir: dirname(uproject), engineDir: engine }));
+if (readback.readback) say(`  before snapshot: ${Object.keys(readback.readback.before.files).length} file(s), for fab_readback.mjs`);
+
+// 6. Launch.
 const logsGiven = !!options.logs;
 const logs = resolve(options.logs || mkdtempSync(join(tmpdir(), 'fab-driver-')));
 mkdirSync(logs, { recursive: true });
@@ -135,15 +147,20 @@ say(`fab driver: ${plan.calls.map((c) => `${c.tool} ${c.input}`).join('; ')}`);
 say(`  editor on ${uproject}; plan, raw report and editor log in ${logs}${staysOpen ? '; the plan installs, so the editor stays open if the install is handed off' : ''}`);
 
 const started = Date.now();
-const child = spawn(editor, launch, {
-  env: editorEnv(process.env, { FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: rawPath, FAB_DRIVER_CALL_TIMEOUT: options.callTimeout }),
-  stdio: 'ignore', windowsHide: true, detached: staysOpen,
-});
 let exit = null;
 let didExit = false; // an exit by signal has no code, so the exit itself is tracked apart from its code
 let spawnError = null;
-child.on('exit', (code) => { exit = code; didExit = true; });
-child.on('error', (e) => { spawnError = e; });
+let child = null;
+// spawn reports a missing file as an 'error' event but throws for a file the system cannot run (not a program, access denied):
+// both are an editor that did not start, recorded in the run output.
+try {
+  child = spawn(editor, launch, {
+    env: editorEnv(process.env, { FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: rawPath, FAB_DRIVER_CALL_TIMEOUT: options.callTimeout }),
+    stdio: 'ignore', windowsHide: true, detached: staysOpen,
+  });
+  child.on('exit', (code) => { exit = code; didExit = true; });
+  child.on('error', (e) => { spawnError = e; });
+} catch (e) { spawnError = e; }
 const deadline = started + options.timeout * 1000;
 const exited = () => didExit || spawnError !== null;
 let report;
@@ -181,8 +198,8 @@ const keepLogs = logsGiven || editorOpen;
 const out = {
   schema: RUN_SCHEMA, mode: 'execute', launched: true, project: uproject, engineInfo, precondition,
   planDigest: plan.validation.digest,
-  editor: { launched: !spawnError, exit, seconds: editorSeconds, timedOut, staysOpen: editorOpen, pid: child.pid ?? null, spawnError: spawnError?.message ?? null },
-  logs: keepLogs ? logs : null, adapter, records, exitCode,
+  editor: { launched: !spawnError, exit, seconds: editorSeconds, timedOut, staysOpen: editorOpen, pid: child?.pid ?? null, spawnError: spawnError?.message ?? null },
+  logs: keepLogs ? logs : null, adapter, records, ...readback, exitCode,
 };
 emit(out, reportPath);
 for (const r of records) say(`  ${r.tool}: ${r.state}${r.error ? ` (${r.error})` : ''}`);

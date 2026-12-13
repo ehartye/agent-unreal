@@ -335,6 +335,13 @@ test('landed paths: /Game/, Plugins/ and Engine/Plugins/ relative accepted; abso
     assert.throws(() => buildEntry({ installRecord: installRecord(), readback: readback([bad]) }), refusal('LEDGER_INPUT'), bad);
   }
   assert.match(landedPathProblem('D:/Proj/Content/Fab/X'), /absolute/);
+  // A plugin is its folder below a plugins root, as fab-readback-checks.mjs landedPath lists it: never the bare root (what a
+  // .uplugin directly in Plugins/ would give as its folder), never the .uplugin file, and on the engine side only under Marketplace.
+  for (const bad of ['Plugins', 'Engine/Plugins/Marketplace', 'Engine/Plugins', 'Plugins/Loose.uplugin', 'Plugins/Marketplace/X/X.uplugin', 'Engine/Plugins/Runtime/X']) {
+    assert.ok(landedPathProblem(bad), bad);
+    assert.throws(() => buildEntry({ installRecord: installRecord(), readback: readback([bad]) }), refusal('LEDGER_INPUT'), bad);
+  }
+  assert.equal(landedPathProblem('Plugins/Marketplace'), null, 'a plugin whose own folder is named Marketplace is still a folder');
 });
 
 test('buildEntry refuses anything but an InstallFabListing record that handed a download to the editor', () => {

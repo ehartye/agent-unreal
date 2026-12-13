@@ -73,8 +73,9 @@ export function isTimestamp(text) {
 }
 
 /**
- * Why a landed path is refused, or null. Accepted: a /Game/... content package path, a project-relative Plugins/... directory or
- * an engine-relative Engine/Plugins/... directory, with forward slashes, no empty, '.' or '..' segment, no ':' and no control character.
+ * Why a landed path is refused, or null. Accepted: a /Game/... content package path, a project-relative Plugins/<...> plugin folder or
+ * an engine-relative Engine/Plugins/Marketplace/<...> plugin folder, with forward slashes, no empty, '.' or '..' segment, no ':' and no
+ * control character. A bare plugins root (Plugins, Engine/Plugins/Marketplace) or a .uplugin file is refused.
  */
 export function landedPathProblem(p) {
   if (typeof p !== 'string' || p === '') return 'landed path is not a non-empty string';
@@ -88,6 +89,13 @@ export function landedPathProblem(p) {
   }
   const segments = (p.startsWith('/') ? p.slice(1) : p).split('/');
   if (segments.some((s) => s === '' || s === '.' || s === '..')) return `landed path ${JSON.stringify(p)} has an empty, '.' or '..' segment`;
+  // A plugin is recorded by its folder below a plugins root, as fab-readback-checks.mjs landedPath lists it: never the bare root
+  // (Plugins, Engine/Plugins/Marketplace), never a .uplugin file, and on the engine side only under Marketplace, the one engine
+  // folder the read-back snapshots (.../Workflows/PluginInstallWorkflow.cpp:34-38).
+  if (!p.startsWith('/Game/')) {
+    if (p.toLowerCase().endsWith('.uplugin')) return `landed path ${JSON.stringify(p)} is a .uplugin file; a plugin is recorded by its folder`;
+    if (p.startsWith('Engine/') && !(segments.length >= 4 && segments[2] === 'Marketplace')) return `landed path ${JSON.stringify(p)} is not a plugin folder under Engine/Plugins/Marketplace/`;
+  }
   return null;
 }
 

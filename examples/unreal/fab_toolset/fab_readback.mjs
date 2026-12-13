@@ -1,20 +1,22 @@
 // node examples/unreal/fab_toolset/fab_readback.mjs --project <Project.uproject> --snapshot-only --out <snapshot.json> [--engine <UE root>]
 // node examples/unreal/fab_toolset/fab_readback.mjs --project <Project.uproject> --install-record <run.json> [--before <snapshot.json>]
-//   [--engine <UE root>] [--no-editor] [--out <record.json>] [--timeout <s>]
+//   [--engine <UE root>] [--no-editor] [--ledger [<FabLedger.json>]] [--out <record.json>] [--logs <dir>] [--timeout <s>]
 // Reads back what a Fab install landed in a project (fab-readback-checks.mjs). InstallFabListing hands a download to the editor and
 // returns; its result names no landed path and nothing signals when the import is done (FabToolsetJson.cpp:892-893, FabToolset.cpp:
 // 586-590). So the read-back compares two file-system snapshots of the project, taken before the install and now.
 //
-// --snapshot-only writes a before snapshot to --out and launches nothing: every .uasset/.umap under <Project>/Content, every .uplugin
-// under <Project>/Plugins and, with --engine, under <Engine>/Engine/Plugins/Marketplace, each with its size and modification time. It
-// holds no absolute path. Take it before the install.
+// The before snapshot: fab_driver.mjs --execute takes one for every plan with an InstallFabListing call, before it starts the editor,
+// and puts it in its run output (readback.before). Given that run output as --install-record, this reads it from there. --before
+// <snapshot.json> wins over it. --snapshot-only takes one by hand: it writes it to --out and launches nothing: every .uasset/.umap
+// under <Project>/Content, every .uplugin under <Project>/Plugins and, with --engine, under <Engine>/Engine/Plugins/Marketplace, each
+// with its size and modification time. It holds no absolute path.
 //
 // Otherwise it reads the InstallFabListing record from --install-record (the output of fab_driver.mjs, schema
 // agent-unreal-fab-driver-run@1, or one makeRecord; it must hold exactly one InstallFabListing call), takes the after snapshot, and
 // builds the read-back record (schema agent-unreal-fab-readback@1): state landed, nothing-landed (both snapshots, nothing attributable
 // changed) or not-inventoried (no before snapshot and no folder named after the install, or an install record whose call started no
-// download, such as choose-file or an error; see buildReadback). completionSignal is
-// always 'none': nothing-landed may only mean the import is still running.
+// download, such as choose-file or an error; see buildReadback). completionSignal is always 'none': nothing-landed may only mean the
+// import is still running.
 //
 // When content landed and --no-editor is absent, it starts one editor on the project, as a separate session from the install's,
 // with -ExecCmds="py fab_readback.py" -RenderOffScreen -unattended (launchArgs, as fab_driver.mjs). fab_readback.py rescans the asset
@@ -23,28 +25,54 @@
 // Unless --no-editor is given, it refuses (exit 2) up front, whatever has landed: when the path of fab_readback.py contains a space or
 // a comma, which -ExecCmds would split, when --engine is missing, or when the engine has no UnrealEditor.exe. --timeout (default
 // 600 s) bounds that editor; on timeout this stops only the editor it started. The editor's environment drops every FAB_READBACK_*,
-// FAB_DRIVER_* and PROBE_* variable and AGENT_ENGINE_IMPORT_REQUEST, which would make the importer module run an import.
+// FAB_DRIVER_* and PROBE_* variable and AGENT_ENGINE_IMPORT_REQUEST, which would make the importer module run an import. The
+// request, the editor's report and its log go to a new OS-temp folder, deleted when the session went cleanly, or to --logs (kept).
 //
-// stdout carries the read-back record as JSON (also written to --out); progress goes to stderr. The record holds no absolute path:
-// text from the editor has the project, engine, checkout and temp folders, home folders and any other drive or UNC path replaced.
-// A project that does not enable PythonScriptPlugin runs no script, so the editor step then waits until --timeout.
-// Exit 0 when the state is landed, 1 for nothing-landed or not-inventoried, 2 on a usage error (bad arguments, an unreadable
-// --install-record or --before, an --out inside the project's Content or Plugins folder). Windows only for the editor step.
+// --ledger records the install in the provenance ledger (fab-ledger.mjs recordInstall) after the read-back: at the path given, or
+// with no value at <ProjectDir>/FabLedger.json. Every record in the run file goes with it, so a GetFabListingDetails,
+// SearchFabMyLibrary or SearchFabListings record of the same listing in the same run supplies fabUrl, seller, licences and (details
+// only) the NoAI flags. The ledger is read before any snapshot or editor: a file that is not a ledger (malformed JSON, a byte order
+// mark, another schema), a folder, or a missing parent folder is refused (exit 2) and left as it is. An install record whose call
+// handed no download to the editor (choose-file, an engine error, incomplete) is not recorded: the output says
+// { action: 'not-recorded', reason } and the exit code follows the read-back. With --ledger, stdout (and --out) carries
+// { schema: agent-unreal-fab-readback-run@1, readback: <record>, ledger: { action, path, entry? | reason? } }, where action is
+// created, updated, unchanged or not-recorded and path has the project folder as <project>.
+//
+// --out, --ledger and --logs are refused (exit 2, nothing written) under the rules fab_driver.mjs applies to its --report and --logs
+// (fab-driver-cli-checks.mjs outputPathProblem): not the .uproject or any .uproject file, not inside the project's Content, Config,
+// Source or Plugins folder, no device, UNC or alternate-data-stream form, and judged on where the path really goes. --out may replace
+// only an earlier output of this tool; --out and --ledger may not be the same file.
+//
+// stdout carries the JSON (also written to --out); progress goes to stderr. It holds no absolute path: text from the editor has the
+// project, engine, checkout and temp folders, home folders and any other drive or UNC path replaced. A project that does not enable
+// PythonScriptPlugin runs no script, so the editor step then waits until --timeout.
+// Exit 0 when the state is landed (and, with --ledger, the install is in the ledger), 1 for nothing-landed or not-inventoried, or
+// for a landed read-back the ledger did not record (ledger.action not-recorded), 2 on a usage error (bad arguments, an unreadable
+// --install-record or --before, a refused --out, --ledger or --logs, a ledger file that is not a ledger) with nothing on stdout, and
+// 2 as well when the ledger write itself fails after the read-back, which then is on stdout with ledger.action 'refused'. Windows
+// only for the editor step.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import nodePath, { dirname, join, resolve } from 'node:path';
+import { RUN_SCHEMA, canonicalPath, outputPathFormProblem, outputPathProblem } from './fab-driver-cli-checks.mjs';
 import { editorEnv, launchArgs } from './fab-driver-plan.mjs';
-import { buildReadback, landedContent, pickInstallRecord, redactPaths, snapshotProblems, snapshotProject } from './fab-readback-checks.mjs';
+import { INSTALL_STATES, LedgerError, buildEntry, defaultLedgerPath, readLedger, recordInstall } from './fab-ledger.mjs';
+import {
+  READBACK_RUN_SCHEMA, READBACK_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, landedContent, pickInstallRecord, redactPaths, snapshotProblems,
+  snapshotProject,
+} from './fab-readback-checks.mjs';
 
 const USAGE = [
   'usage: node fab_readback.mjs --project <Project.uproject> --snapshot-only --out <snapshot.json> [--engine <UE root>]',
   '       node fab_readback.mjs --project <Project.uproject> --install-record <run.json> [--before <snapshot.json>]',
-  '         [--engine <UE root>] [--no-editor] [--out <record.json>] [--timeout <seconds>]',
+  '         [--engine <UE root>] [--no-editor] [--ledger [<FabLedger.json>]] [--out <file>] [--logs <dir>] [--timeout <seconds>]',
 ].join('\n');
 const EXIT = Object.freeze({ landed: 0, notLanded: 1, usage: 2 });
-const VALUE_FLAGS = new Set(['--project', '--engine', '--install-record', '--before', '--out', '--timeout']);
+const VALUE_FLAGS = new Set(['--project', '--engine', '--install-record', '--before', '--out', '--logs', '--timeout']);
 const SWITCHES = new Set(['--snapshot-only', '--no-editor']);
+/** The outputs --out may replace: a snapshot, a read-back record, or a read-back with its ledger result. */
+const OUT_SCHEMAS = Object.freeze([SNAPSHOT_SCHEMA, READBACK_SCHEMA, READBACK_RUN_SCHEMA]);
 
 const say = (line) => process.stderr.write(`${line}\n`);
 const usage = (why) => { say(`${why}\n${USAGE}`); process.exit(EXIT.usage); };
@@ -58,6 +86,12 @@ const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i += 1) {
   const flag = argv[i];
   if (SWITCHES.has(flag)) { options[flag.slice(2)] = true; continue; }
+  if (flag === '--ledger') {
+    // The value is optional: without one (end of line or another flag next) the ledger is the project's default.
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) { options.ledger = next; i += 1; } else options.ledger = true;
+    continue;
+  }
   if (!VALUE_FLAGS.has(flag)) usage(`unknown argument ${JSON.stringify(flag)}`);
   const value = argv[i + 1];
   if (value === undefined) usage(`${flag} needs a value`);
@@ -73,14 +107,30 @@ const projectDir = dirname(uproject);
 const engine = options.engine ? resolve(options.engine) : null;
 if (engine && !existsSync(join(engine, 'Engine'))) usage(`no Engine folder under --engine ${engine}`);
 if (options['snapshot-only'] && !options.out) usage('--snapshot-only needs --out <file>');
-if (options['snapshot-only'] && (options['install-record'] || options.before)) usage('--snapshot-only takes no --install-record or --before');
+if (options['snapshot-only'] && (options['install-record'] || options.before || options.ledger)) usage('--snapshot-only takes no --install-record, --before or --ledger');
 if (!options['snapshot-only'] && !options['install-record']) usage('--install-record <file> is required (or --snapshot-only)');
 
-// --out must not land in what the snapshot reads, or the next snapshot would count it.
+// --out, --ledger and --logs, checked before anything is read or written: the rules of fab_driver.mjs --report and --logs. --out and
+// the ledger must also stay out of what the snapshot reads (Content, Plugins), or the next snapshot would count them.
 const out = options.out ? resolve(options.out) : null;
-const inside = (child, parent) => { const r = relative(parent, child); return r === '' || (!!r && !r.startsWith('..') && !isAbsolute(r)); };
-const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-if (out && ['Content', 'Plugins'].some((d) => inside(fold(out), fold(join(projectDir, d))))) usage(`--out may not be inside the project's Content or Plugins folder: ${out}`);
+const ledgerPath = options.ledger === true ? defaultLedgerPath(uproject) : options.ledger ? resolve(options.ledger) : null;
+const logsDir = options.logs ? resolve(options.logs) : null;
+const real = (p) => canonicalPath(p, realpathSync.native, nodePath);
+const existing = (p) => {
+  if (!existsSync(p)) return null;
+  const isDirectory = statSync(p).isDirectory();
+  return { isDirectory, text: isDirectory ? null : readFileSync(p, 'utf8') };
+};
+for (const [kind, given, p] of [['out', options.out, out], ['ledger', typeof options.ledger === 'string' ? options.ledger : null, ledgerPath], ['logs', options.logs, logsDir]]) {
+  if (!p) continue;
+  const flag = `--${kind}`;
+  const why = (given && outputPathFormProblem(given, flag)) ?? outputPathFormProblem(p, flag)
+    ?? outputPathProblem({ path: real(p), uproject: real(uproject), kind, existing: existing(p), overwritable: OUT_SCHEMAS });
+  if (why) usage(`refused, nothing launched or written: ${why}`);
+}
+const fold = (p) => { const t = p.replace(/[\\/]+/g, '/'); return process.platform === 'win32' ? t.toLowerCase() : t; };
+if (out && ledgerPath && fold(real(out)) === fold(real(ledgerPath))) usage('refused, nothing launched or written: --out and --ledger are the same file');
+
 const write = (value) => {
   const text = `${JSON.stringify(value, null, 2)}\n`;
   if (out) { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, text); }
@@ -94,13 +144,48 @@ if (options['snapshot-only']) {
   process.exit(0);
 }
 
-const picked = pickInstallRecord(readJson(resolve(options['install-record']), '--install-record'));
+const run = readJson(resolve(options['install-record']), '--install-record');
+const picked = pickInstallRecord(run);
 if (picked.error) usage(picked.error);
+// Every record of the run: listing records beside the install supply the ledger's listing facts.
+const runRecords = run?.schema === RUN_SCHEMA && Array.isArray(run.records) ? run.records : [picked.record];
 let before = null;
+let beforeFrom = null;
 if (options.before) {
   before = readJson(resolve(options.before), '--before');
+  beforeFrom = '--before';
+} else if (run?.schema === RUN_SCHEMA && run.readback?.before !== undefined && run.readback?.before !== null) {
+  before = run.readback.before;
+  beforeFrom = 'the run output (readback.before)';
+}
+if (before) {
   const problems = snapshotProblems(before);
-  if (problems.length) usage(`--before is not a snapshot: ${problems.join('; ')}`);
+  if (problems.length) usage(`the before snapshot from ${beforeFrom} is not a snapshot: ${problems.join('; ')}`);
+}
+
+// The ledger, before any snapshot or editor: a file that is not a ledger is refused now and left as it is, and an install record the
+// ledger cannot take is known before an editor session is spent.
+let notRecorded = null;
+if (ledgerPath) {
+  try {
+    const { exists } = readLedger(ledgerPath);
+    if (!exists) {
+      let parent;
+      try { parent = statSync(dirname(ledgerPath)); } catch { parent = null; }
+      if (!parent?.isDirectory()) usage(`refused, nothing launched or written: the folder of --ledger ${ledgerPath} does not exist`);
+    }
+  } catch (e) {
+    if (e instanceof LedgerError) usage(`refused, nothing launched or written: --ledger ${ledgerPath}: ${e.message}; the file is left as it is`);
+    throw e;
+  }
+  if (!INSTALL_STATES.includes(picked.record.state)) {
+    notRecorded = `the install record's state is ${picked.record.state ?? 'missing'}: only an install that handed a download to the editor (${INSTALL_STATES.join(', ')}) is recorded`;
+  } else {
+    try { buildEntry({ installRecord: picked.record, records: runRecords }); } catch (e) {
+      if (e instanceof LedgerError) usage(`refused, nothing launched or written: the ledger cannot take this install record: ${e.message}`);
+      throw e;
+    }
+  }
 }
 
 // The editor step, checked before any snapshot is taken, so the answer does not depend on whether anything has landed yet: the
@@ -112,20 +197,23 @@ if (!options['no-editor']) {
   if (!engine) usage('--engine <UE root> is needed to read landed content in the editor (or pass --no-editor)');
   if (!existsSync(editor)) usage(`not found: ${editor}`);
 }
+if (beforeFrom) say(`before snapshot from ${beforeFrom}, taken ${before.takenAt}`);
 
 const after = snapshotProject({ projectDir, engineDir: engine });
 // Machine paths the editor's text may carry, longest first; the record keeps none of them.
 const repo = resolve(import.meta.dirname, '..', '..', '..');
-const redact = [[projectDir, '<project>'], [engine, '<engine>'], [repo, '<repo>'], [tmpdir(), '<tmp>']]
+const redact = [[projectDir, '<project>'], [engine, '<engine>'], [repo, '<repo>'], [logsDir, '<logs>'], [tmpdir(), '<tmp>']]
   .filter(([p]) => p).sort((a, b) => b[0].length - a[0].length);
 let record = buildReadback({ installRecord: picked.record, before, after, redact });
 const content = landedContent(record);
 
 if (content.length && !options['no-editor']) {
-  const logs = mkdtempSync(join(tmpdir(), 'fab-readback-'));
+  const logs = logsDir ?? mkdtempSync(join(tmpdir(), 'fab-readback-'));
+  mkdirSync(logs, { recursive: true });
   const requestPath = join(logs, 'fab-readback-request.json');
   const reportPath = join(logs, 'fab-readback-report.json');
   const logPath = join(logs, 'fab-readback-editor.log');
+  rmSync(reportPath, { force: true });
   writeFileSync(requestPath, JSON.stringify({
     schema: 'agent-unreal-fab-readback-request@1',
     packages: content,
@@ -135,14 +223,18 @@ if (content.length && !options['no-editor']) {
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(FAB_READBACK_|PROBE_|AGENT_ENGINE_IMPORT_REQUEST$)/i.test(k)));
   say(`fab read-back: editor on ${uproject} for ${content.length} landed package(s); request, report and log in ${logs}`);
   const started = Date.now();
-  const child = spawn(editor, launchArgs({ uproject, script, log: logPath }), {
-    env: editorEnv(base, { FAB_READBACK_REQUEST: requestPath, FAB_READBACK_REPORT: reportPath }), stdio: 'ignore', windowsHide: true,
-  });
   let exit = null;
   let exited = false;
   let spawnError = null;
-  child.on('exit', (code) => { exit = code; exited = true; });
-  child.on('error', (e) => { spawnError = e; exited = true; });
+  let child = null;
+  // A file the system cannot run makes spawn throw rather than emit 'error': either way the editor did not start.
+  try {
+    child = spawn(editor, launchArgs({ uproject, script, log: logPath }), {
+      env: editorEnv(base, { FAB_READBACK_REQUEST: requestPath, FAB_READBACK_REPORT: reportPath }), stdio: 'ignore', windowsHide: true,
+    });
+    child.on('exit', (code) => { exit = code; exited = true; });
+    child.on('error', (e) => { spawnError = e; exited = true; });
+  } catch (e) { spawnError = e; exited = true; }
   while (!exited && Date.now() < started + timeout * 1000) await sleep(500);
   const timedOut = !exited;
   if (timedOut) {
@@ -160,12 +252,37 @@ if (content.length && !options['no-editor']) {
   else if (facts.error) editorProblems.push('fab_readback.py raised an exception (see its report in the kept logs)');
   record = buildReadback({ installRecord: picked.record, before, after, editorFacts: facts && !facts.refused ? facts : null, redact });
   record.problems.push(...redactPaths(editorProblems, redact));
-  if (editorProblems.length) say(`  kept the request, report and editor log in ${logs}`);
+  if (logsDir) say(`  kept the request, report and editor log in ${logs} (--logs)`);
+  else if (editorProblems.length) say(`  kept the request, report and editor log in ${logs}`);
   else rmSync(logs, { recursive: true, force: true });
 } else if (content.length) {
   record.problems.push('--no-editor: classes, meshes and materials were not read');
 }
 
-process.stdout.write(write(record));
+let exitCode = record.state === 'landed' ? EXIT.landed : EXIT.notLanded;
+let output = record;
+if (ledgerPath) {
+  const shown = redactPaths(ledgerPath, redact).replace(/\\/g, '/');
+  let ledger;
+  if (notRecorded) ledger = { action: 'not-recorded', path: shown, reason: notRecorded };
+  else {
+    try {
+      const done = recordInstall({ ledgerPath, installRecord: picked.record, records: runRecords, readback: record });
+      ledger = { action: done.action, path: shown, entry: done.entry };
+    } catch (e) {
+      if (!(e instanceof LedgerError)) throw e;
+      // Checked up front, so only a ledger changed meanwhile gets here; recordInstall left it as it was.
+      ledger = { action: 'refused', path: shown, error: redactPaths(e.message, redact) };
+      exitCode = EXIT.usage;
+    }
+  }
+  // Exit 0 promises a landed install that is in the ledger: a landed read-back the ledger did not take (an incomplete install
+  // call, which may have started a download but is not a recorded install) exits 1.
+  if (ledger.action === 'not-recorded' && exitCode === EXIT.landed) exitCode = EXIT.notLanded;
+  output = { schema: READBACK_RUN_SCHEMA, readback: record, ledger };
+  say(`ledger: ${ledger.action} at ${shown}${ledger.reason ? ` (${ledger.reason})` : ''}${ledger.error ? ` (${ledger.error})` : ''}`);
+}
+
+process.stdout.write(write(output));
 say(`read-back: ${record.state}, ${record.landedPaths.length} landed path(s)${record.problems.length ? `; ${record.problems.length} problem(s)` : ''}`);
-process.exit(record.state === 'landed' ? EXIT.landed : EXIT.notLanded);
+process.exit(exitCode);

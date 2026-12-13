@@ -24,6 +24,11 @@ Details are in [`fab-toolset-probe-receipt.json`](fab-toolset-probe-receipt.json
 | `fab_driver.mjs` | Node entry point | Dry run, or validate, check the project, launch the editor on it, wait, print one record per call |
 | `fab_probe.mjs` | Node runner | Probe: scratch project, editor launch, cleanup, receipt |
 | `fab_driver_cli_proof.mjs` | Node runner | Native proof of `fab_driver.mjs`: scratch project, an install dry run, one executed run, receipt |
+| `fab-readback-checks.mjs` | Node, file system | Project snapshots, their diff, the landing roots of each install kind, the read-back record, the rehearsal receipt facts |
+| `fab_readback.py` | editor Python | Rescans the asset registry, counts landed classes, describes meshes and materials, quits |
+| `fab_readback.mjs` | Node entry point | Read back what an install landed, optionally record it in the ledger |
+| `fab-ledger.mjs` | Node, file system | The provenance ledger: strict parser, canonical writer, entry builder, merge |
+| `fab_readback_proof.mjs` | Node runner | Native rehearsal of the read-back and ledger with engine sample content, receipt |
 
 - [documented] Fab's 5.8 toolset is a plain `FToolset`, not a reflected toolset class
   (`Engine/Plugins/Fab/Source/Fab/Private/FabToolset.h:36`). So `get_toolset_json_schema(<class>)` cannot name it, and the
@@ -146,11 +151,16 @@ From Git Bash, set `MSYS_NO_PATHCONV=1` first.
   all, even empty.
 - [general] The output (stdout and `--report`) holds absolute paths and the full results, seller-written text included. Do
   not commit it.
+- [general] A plan with an `InstallFabListing` call also carries `readback.before`: a snapshot of the project's `Content`
+  packages, its plugins and the engine's `Marketplace` plugins, with sizes and modification times and no absolute path. The
+  driver takes it after every refusal above and before it starts the editor, so nothing the install writes can be in it.
+  A read-only plan has no `readback` key. `fab_readback.mjs` reads the snapshot from this output.
 - [general] Editor lifecycle. The adapter quits the editor after the report and the driver waits for the exit, unless an
   `InstallFabListing` call actually handed a download to the editor (the report's `editorStaysOpen`). `--timeout`
   (default 600 s) bounds the whole run. On timeout the driver stops only the editor it started, by PID. When the editor
   stays open, the driver returns once the report is written and keeps `--logs`, since the editor still writes its log there.
-  Reading back what landed, and closing the editor, is a separate step. That path has not been run natively. The kept
+  Reading back what landed, and closing the editor, is a separate step ([Read back what landed](#read-back-what-landed)).
+  That path has not been run natively. The kept
   editor runs hidden (`-RenderOffScreen -unattended`); the run output gives its `editor.pid` and `logs`. The shared owned
   process tree drains the processes it started when the wrapped command ends, so under `with-engine-lock` the kept editor
   is not expected to outlive the driver (untested). How an install run is wrapped is not settled yet.
@@ -183,6 +193,206 @@ receipt's `execute.command`:
 ```powershell
 pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver_cli_proof.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --timeout 600 --date 2026-12-13
 ```
+
+## Read back what landed
+
+`InstallFabListing` hands a download to the editor and returns. Its result names no landed path, and the toolset has no
+install-finished signal: the status is never "installed"
+(`Engine/Plugins/Fab/Source/Fab/Private/FabToolsetJson.cpp:892-893`,
+`Engine/Plugins/Fab/Source/Fab/Private/FabToolset.cpp:586-590`). So `fab_readback.mjs` compares two file-system snapshots of
+the project, the one the driver took before the install and one taken now, and judges the difference against the folders
+Epic's own import workflows write to. It is a separate, later step, with its own editor session.
+
+The install half of this flow is owner-run and untested: no signed-in install has been run, and how the install run is
+wrapped is not settled (see the lifecycle above: under `with-engine-lock` the kept editor is not expected to outlive the
+driver, which would abort the download). The commands show the intended shape.
+
+```powershell
+# 1. The install run. Include a GetFabListingDetails call for the same listing: only it reports the NoAI flags.
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver.mjs --execute `
+  --engine "C:/Program Files/Epic Games/UE_5.8" --project D:/Work/MyGame/MyGame.uproject `
+  --call GetFabListingDetails --args '{"listingId":"<id>"}' `
+  --call InstallFabListing --args '{"listingId":"<id>","assetFormat":"glb"}' --report D:/Evidence/fab-install.json
+
+# 2. Let the download and import finish. The kept editor runs hidden: poll with
+#    fab_readback.mjs ... --no-editor (file system only, nothing launched) until the state is landed, then stop the
+#    editor by the editor.pid in the run output.
+
+# 3. Read back what landed (one more editor session) and record it in the project's ledger.
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_readback.mjs `
+  --project D:/Work/MyGame/MyGame.uproject --install-record D:/Evidence/fab-install.json `
+  --engine "C:/Program Files/Epic Games/UE_5.8" --ledger
+```
+
+- [general] `--install-record` takes the driver's run output (it must hold exactly one `InstallFabListing` call) or one
+  call record. The before snapshot comes from the run output's `readback.before`; `--before <file>` wins over it, and
+  `--snapshot-only --out <file>` takes one by hand before an install made some other way.
+- [general] The editor step starts only when content landed. It runs `fab_readback.py` with `-ExecCmds`, rescans the asset
+  registry for the landed folders (the files were written by another session), counts each landed package's class, and
+  describes static meshes with the importer's own `read_back` (`skills/unreal-import/scripts/unreal_import_native.py`) and
+  materials and material instances with `examples/unreal/editor_probes/asset_probe.py`. Both are loaded from their files,
+  never copied. `--no-editor` skips this step; `--logs <dir>` keeps the request, the editor's report and its log.
+- [general] It refuses (exit 2, nothing launched or written) under the rules the driver applies to `--report` and `--logs`:
+  `--out`, `--ledger` and `--logs` may not be the `.uproject` or any `.uproject` file, or lie inside the project's
+  `Content`, `Config`, `Source` or `Plugins` folder; device, UNC and alternate-data-stream forms are refused; containment is
+  judged on where the path really goes. `--out` replaces only an earlier output of `fab_readback.mjs`, and `--out` and
+  `--ledger` may not be the same file.
+- [general] Exit 0 when the state is `landed` and, with `--ledger`, the install is in the ledger. Exit 1 for
+  `nothing-landed` or `not-inventoried`, and for a `landed` read-back the ledger did not record (`not-recorded`, such as an
+  `incomplete` install call). Exit 2 on a usage error or a refused output or ledger (nothing on stdout), and also when the
+  ledger write fails after the read-back (the output is then printed with `ledger.action: "refused"`).
+- [general] Run it with the install's editor closed. The read-back session needs the project to itself, and under
+  `with-engine-lock` the kept install editor is not expected to outlive the driver anyway (see the lifecycle above). It
+  cannot tell a finished import from a running one.
+
+### The record
+
+`agent-unreal-fab-readback@1`, printed on stdout with no absolute path (editor text has machine paths replaced):
+
+```text
+{ schema, listingId, assetFormat, kind, completionSignal: "none",
+  snapshots: { before: { takenAt, files } | null, after: { takenAt, files } },
+  state, expectedRoots: [ { root, rule, source } ], landedPaths: [ ... ], roots: [ { root, category, added, changed } ],
+  added, changed, removed, classes: { <Class>: n } | null, meshes: [ <read_back record> ] | null,
+  materials: [ <material facts> ] | null, problems: [ ... ] }
+```
+
+With `--ledger` the output is `{ schema: "agent-unreal-fab-readback-run@1", readback: <record>, ledger: { action, path,
+entry | reason | error } }`, where `path` shows the project folder as `<project>`.
+
+| state | means |
+| --- | --- |
+| `landed` | At least one added or changed file lies under a root this install writes to. A reinstall to the same paths shows as changed. |
+| `nothing-landed` | Both snapshots exist and nothing attributable changed. Never final: with no completion signal, the import may still be running. Read back again later. |
+| `not-inventoried` | No after snapshot; or no before snapshot and no folder whose name the install fixes holds files; or the install call started no download (`choose-file`, an engine error). |
+
+- [general] Without a before snapshot only a generic import is attributable, because only its folder is named after the
+  install's title. Its files are reported as added, with a problem saying an earlier install of the same title could not be
+  told apart. Plugins, Megascans, MetaHuman and asset packs are `not-inventoried` without one.
+- [general] Changes outside the install's roots are listed in `added`/`changed`/`removed` with category `other` and a
+  problem, never counted as landed. A `.uplugin` directly in `Plugins/` is listed by its file, never as the bare folder:
+  Fab never installs there, and the engine then searches no deeper, so no other project plugin loads
+  (`Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1177-1210`).
+- [general] Content files map to packages: `<Project>/Content/A/B.uasset` (or `.umap`) is `/Game/A/B`. Plugins are listed by
+  their folder (`Plugins/Marketplace/<Name>`); engine plugins engine-relative (`Engine/Plugins/Marketplace/<Name>`).
+
+### Landing roots
+
+Paths under `Engine/Plugins/Fab/Source/Fab/Private/` of a UE 5.8 install (Fab 0.0.23).
+
+| install | root | category | source |
+| --- | --- | --- | --- |
+| `glb`, `fbx`, `converted-files`, `gltf` | `/Game/Fab/<SanitizeFolderName(title)>` | `fab-generic` | `Workflows/GenericImportWorkflow.cpp:221-224`, `Utilities/AssetUtils.cpp:16-27`; the title is the result's (`FabToolset.cpp:1279`) |
+| `gltf` (Megascans zip) | `/Game/Fab/Megascans/<SubType>/<Name>_<Id>/<Tier>` | `fab-megascans` | `Workflows/QuixelImportWorkflow.cpp:325` |
+| `gltf` (Megascans shared materials) | `/Game/Fab/Materials` | `fab-materials` | `Workflows/QuixelImportWorkflow.cpp:143-150`, `:224` |
+| `metahuman` | `/Game/Fab/MetaHuman` | `fab-metahuman` | `Workflows/MetaHumanImportWorkflow.cpp:60` |
+| `unreal-engine` asset pack | `/Game/<first folder of the pack>` | `asset-pack` | `Workflows/PackImportWorkflow.cpp:36`, `:294-301` |
+| `unreal-engine` code plugin | `Plugins/Marketplace/<Name>` (the toolset installs to the project) | `project-plugin` | `Workflows/PluginInstallWorkflow.cpp:42`, `:186-216`; `FabToolset.cpp:1284-1291` |
+| code plugin, engine install | `Engine/Plugins/Marketplace/<Name>` | `engine-plugin` | `Workflows/PluginInstallWorkflow.cpp:34-38` |
+
+- [documented] Only the generic import names its folder after the install. A `gltf` result does not say whether it took the
+  Megascans route, so all three `gltf` roots are expected. An asset pack is attributed by exclusion: any added or changed
+  top-level `/Game` folder outside `/Game/Fab` counts, including anything else saved there meanwhile.
+
+## Provenance ledger
+
+`--ledger` records each install in a per-project JSON file, so a licence audit can later say where every Fab asset came
+from. `fab-ledger.mjs` owns the format.
+
+- [general] Location: `<ProjectDir>/FabLedger.json` by default, beside the `.uproject`: at the project root, outside
+  `Saved`, `Intermediate`, `Content`, `DerivedDataCache` and `Binaries`, so it can be committed with the project. Any other
+  path may be given (`--ledger <file>`); its folder must exist.
+- [general] Format (`agent-unreal-fab-ledger@1`): `{ "schema", "entries": [ ... ] }`, UTF-8 without a byte order mark, LF,
+  2-space JSON, one trailing newline, keys in a fixed order, entries sorted by `(listingId, assetFormat)` on UTF-16 code
+  units. Identical input gives a byte-identical file; an `unchanged` result writes nothing. CRLF line ends are accepted on
+  read (a git checkout may produce them); a byte order mark is refused. No absolute path is stored.
+- [general] Key: `(listingId, assetFormat)`. A repeat install updates its entry, never duplicates it; another format of the
+  same listing is its own entry.
+- [general] Entry fields: `listingId`, `assetFormat`, `fabUrl`, `title`, `seller`, `sellerId`, `listingType`, `licenses`
+  (`{ source: <tool>, value: <as returned> }`), `aiTrainingForbidden`, `aiGenerated`, `engineVersion`,
+  `distributionMethod`, `kind`, `firstInstalledAt`, `lastInstalledAt`, `installState`, `readbackState`, `landedPaths`,
+  `absent`, `sources` (`{ field: <tool> }`).
+- [general] Absent means absent: a field no tool reported is `null` and named in `absent`. `aiTrainingForbidden: null` is
+  "not reported", never "false". `fabUrl` is kept exactly as returned, never built or normalised.
+- [general] Merge: the newer install (later `lastInstalledAt`) gives `installState`, `lastInstalledAt`, and
+  `engineVersion`, `distributionMethod`, `kind` where it has them; `firstInstalledAt` is the earliest. Each listing fact comes
+  from the highest-ranked source either entry has (details, then library, then search, then the install's display title),
+  so a later search never displaces details. The read-back is the newer entry's, or the older one's when the newer has none.
+- [general] Refusals leave the file byte-identical: text that is not JSON, a byte order mark, another schema, unknown or
+  missing keys, a duplicate key, an absolute or escaping landed path. A folder is refused as a ledger path. There is no
+  lock: two processes recording into one ledger at once can lose an update.
+- [general] An entry is written only for an install record that handed a download to the editor (`install-started`,
+  `already-in-progress`). For any other state (`choose-file`, an engine error, `incomplete`) the output says
+  `not-recorded` with the reason, the file is not touched and the exit code is 1, even when the read-back found files. A `nothing-landed` read-back is recorded with `readbackState: "nothing-landed"` and no landed paths; a later
+  read-back of the same install replaces it.
+
+Which tool supplies which field (paths under `Engine/Plugins/Fab/Source/Fab/Private/FabToolsetJson.cpp`):
+
+| field | `GetFabListingDetails` | `SearchFabMyLibrary` | `SearchFabListings` | `InstallFabListing` |
+| --- | --- | --- | --- | --- |
+| `fabUrl` | `:1064-1067`, when non-empty | `:1099-1102`, when non-empty | `:383-386`, when non-empty | - |
+| `title`, `seller`, `listingType` | `:1017-1019` | `:1094-1096` | `:368-370` | `title` only, the display title (`:890`, `:917`) |
+| `sellerId` | - | `:1104-1108`, when non-empty | `:373-376`, when non-empty | - |
+| `licenses` | `[{ name, licenseId, free, price? }]` (`:232-252`) | slug strings (`:1109`) | `[{ name, licenseId }]` (`:206-224`) | - |
+| `aiTrainingForbidden`, `aiGenerated` | always sent (`:1076-1077`) | - | - | - |
+| `engineVersion`, `kind` | - | - | - | result (`:886-889`, `:896-897`) or arguments |
+
+- [documented] The NoAI flags come only from `GetFabListingDetails`. Put a details call for the same listing in the install
+  run (as in the example above); `--ledger` passes every record of the run to the ledger. Without it the flags stay `null`.
+- [general] For the licence audit, reuse the parser instead of reading the JSON by hand: `parseLedger(text)` (pure) or
+  `readLedger(path)` from `fab-ledger.mjs` return the canonical entries or throw `LedgerError` with a reason.
+
+### Regenerated projects
+
+The importer has no protected-output mechanism. Its outputs and receipts under `Saved/` and `Content/Generated/` are lost
+when a project is deleted and regenerated, and it advises a persistent project beside the repository instead
+([`skills/unreal-import/references/unreal-import-regenerated-projects.md`](../../../skills/unreal-import/references/unreal-import-regenerated-projects.md),
+first two points). The ledger does not change that; it only keeps itself out of the way:
+
+- [general] The default file sits at the project root, outside every folder a regeneration or a clean deletes, and can be
+  tracked by git with the project.
+- [general] It holds no absolute path, so it stays valid when the project moves or is recreated elsewhere.
+- [general] A caller-given `--ledger` path may live outside a project that is regenerated, for example beside the repository.
+- [general] An unrecognised or malformed file at the ledger path is refused, never overwritten.
+
+### Native rehearsal, without Fab
+
+`fab_readback_proof.mjs` rehearses the read-back and the ledger on a real editor without signing in, calling Fab or
+downloading anything. It writes a scratch project in OS temp with `PythonScriptPlugin` and `EditorScriptingUtilities`, builds a
+synthetic driver run output (a `GetFabListingDetails` and `InstallFabListing` pair with a placeholder listing id and invented
+results, made with the driver's own `buildStampedPlan`, `readbackBefore` and `runRecords`), and takes the before snapshot. A
+setup editor session then duplicates engine-shipped content (`/Engine/BasicShapes/Cube`, `BasicShapeMaterial`,
+`BasicShapeMaterial_Inst`) into `/Game/Fab/ReadbackRehearsal` and saves it, standing in for the install's import. Then it runs
+`fab_readback.mjs --ledger` (editor session 2), the same read-back again with `--no-editor`, and a read-back whose `--before`
+is a snapshot of now. Every section of [`fab-readback-receipt.json`](fab-readback-receipt.json) that describes what landed says
+"rehearsal: engine sample content placed by script, not a Fab install".
+
+```powershell
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_readback_proof.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --date 2026-12-13
+```
+
+The committed receipt came from this command with `--logs <dir>` added, to keep the raw run file, outputs, ledgers and
+editor logs (not committed). The first run exited 1: a Slate tick re-entered while the setup script duplicated assets and
+started the work twice, so the cube was not recorded as created. The setup script now ignores a re-entered tick, and the
+second run is the receipt.
+
+- [tested] Read-back in a separate editor session: state `landed`, exit 0, the three packages as `landedPaths` under the
+  expected `/Game/Fab/ReadbackRehearsal`, classes `StaticMesh`, `Material` and `MaterialInstanceConstant` one each, no
+  problems. The before snapshot came from the run file's `readback.before` (`landed.readback`).
+- [tested] The mesh facts are the importer's `read_back` record with every field readable (Nanite, UV precision, CPU
+  access, collision, material slots, vertex colours, UV channels, vertex count, bounds), and the material facts are
+  `asset_probe.py`'s (`blend_mode`, `shading_model`, `two_sided`, usage flags; an instance's `parent` and scalar
+  parameters). Both modules were loaded from their files (`landed.readback.meshes`, `.materials`, `landed.editorReport`).
+- [tested] The ledger entry was created with `readbackState: "landed"`, the three landed paths, `aiTrainingForbidden` and the
+  other listing facts sourced from the synthetic details record, and the `fabUrl` kept exactly. The repeat said `unchanged`
+  and left the file byte-identical (`landed.ledger`, `repeat`).
+- [tested] With before equal to after: state `nothing-landed`, exit 1, no classes read, and a ledger entry with
+  `readbackState: "nothing-landed"` and no landed paths (`nothingLanded`).
+- [tested] Embedded Python 3.11.8 in both sessions. The scratch project was deleted and no process naming it, and no
+  `UnrealEditor` process, was left (`cleanup`).
+- [general] Not shown by the rehearsal: Fab's own import (folder naming from a real title, Megascans, MetaHuman, asset
+  packs, plugins), timing against a running download, and a signed-in `GetFabListingDetails`. A read-back of a real
+  signed-in install is the owner's to run.
 
 ## The probe allowlist
 
@@ -237,13 +447,19 @@ otherwise, and 2 on a usage error or a refused plan.
 
 `node --test examples/unreal/fab_toolset/fab-probe.test.mjs` checks the pure parts and the committed receipt without an
 engine. `fab-driver-cli.test.mjs` checks the entry point's pure parts and its committed receipt. It also runs the CLI itself
-for the dry run and for each refusal that stops before launch. `receipt-sanitize.test.mjs` checks the shared sanitiser. All
-of them run as part of `node scripts/check.mjs`.
+for the dry run, for each refusal that stops before launch, and with a stand-in engine whose editor cannot start, to show the
+before snapshot in the output of an install plan and not of a read-only one. `fab-readback.test.mjs` covers the snapshots,
+roots and states, the read-back CLI with `--no-editor` end to end into the ledger (a driver run built by the CLI's own
+functions, placeholder files landing, a repeat that leaves the ledger byte-identical), its refusals, `fab_readback.py` under
+the system Python against a stand-in `unreal` module, and the committed rehearsal receipt. `fab-ledger.test.mjs` covers the
+ledger format, merge and refusals. `receipt-sanitize.test.mjs` checks the shared sanitiser. All of them run as part of
+`node scripts/check.mjs`.
 
 ## Not covered
 
 - [general] Signed-in tools (library, listing details, install) and sign-in itself, natively; the install path's
-  keep-open lifecycle; the timeout path of `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which
+  keep-open lifecycle; a read-back and ledger entry of a real Fab install (the rehearsal placed engine sample content by
+  script), which is for the owner to run with a signed-in account; the timeout path of `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which
   no native run has hit; the MCP route
   (`ModelContextProtocol` plugin), which `decodeResult` also accepts but the probe did not use; Linux and Mac; a
   source-built engine.

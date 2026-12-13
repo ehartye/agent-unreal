@@ -11,10 +11,12 @@
 // Utilities/AssetUtils.cpp, FT = FabToolset.cpp, FTJ = FabToolsetJson.cpp, FAI = FabAssetInstaller.cpp.
 import { lstatSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { sanitize } from './receipt-sanitize.mjs';
+import { sanitize, scrub } from './receipt-sanitize.mjs';
 
 export const READBACK_SCHEMA = 'agent-unreal-fab-readback@1';
 export const SNAPSHOT_SCHEMA = 'agent-unreal-fab-snapshot@1';
+/** fab_readback.mjs --ledger output: { schema, readback: <record>, ledger: { action, path, ... } }. */
+export const READBACK_RUN_SCHEMA = 'agent-unreal-fab-readback-run@1';
 export const CATEGORIES = Object.freeze(['fab-generic', 'fab-megascans', 'fab-materials', 'fab-metahuman', 'asset-pack', 'project-plugin', 'engine-plugin', 'other']);
 
 /** Where each rule comes from (see the header for the short forms). */
@@ -289,8 +291,18 @@ export function expectedRoots(installRecord) {
 
 const snapshotSummary = (s) => (s ? { takenAt: s.takenAt, files: Object.keys(s.files ?? {}).length } : null);
 const contentPaths = (paths) => paths.filter((p) => p.startsWith('/Game/'));
-/** A landed path as the record lists it: the package path, or the plugin folder (not its .uplugin file). */
-const landedPath = (key) => (key.endsWith('.uplugin') ? key.split('/').slice(0, -1).join('/') : key);
+/** The folders plugins are searched in; a .uplugin right in one of them has no plugin folder of its own. */
+export const PLUGIN_ROOTS = Object.freeze(['Plugins', 'Engine/Plugins/Marketplace']);
+/**
+ * A path as the record lists it: the package path, or the plugin folder (not its .uplugin file). A .uplugin directly in a plugins
+ * root (Plugins/X.uplugin) keeps its file name: its folder would be the bare root, which names no plugin. Such a file is never a
+ * Fab install (PLW:186-216 always adds Marketplace/<X>) and classifyRoot calls it other, so it never reaches landedPaths.
+ */
+export const landedPath = (key) => {
+  if (!key.endsWith('.uplugin')) return key;
+  const folder = key.split('/').slice(0, -1).join('/');
+  return PLUGIN_ROOTS.includes(folder) ? key : folder;
+};
 
 /**
  * The read-back record (schema agent-unreal-fab-readback@1) of one install, from the install record and two snapshots.
@@ -336,6 +348,8 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     attributable = [...added, ...changed].filter(fits);
     const unrelated = [...added, ...changed].filter((k) => !fits(k));
     if (unrelated.length) problems.push(`${unrelated.length} added or changed file(s) lie outside the roots this install writes to and are not counted as landed`);
+    const rootPlugins = [...added, ...changed].filter((k) => k.endsWith('.uplugin') && PLUGIN_ROOTS.includes(k.split('/').slice(0, -1).join('/')));
+    if (rootPlugins.length) problems.push(`${rootPlugins.join(', ')}: a .uplugin directly in a plugins folder is not where Fab installs (PLW:186-216), and the engine then searches no deeper there, so no other plugin under it loads (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1177-1210)`);
     const exact = expected.find((r) => r.exact);
     if (exact && attributable.some((k) => k.startsWith('/Game/Fab/') && classifyRoot(k).category === 'fab-generic' && !k.startsWith(`${exact.root}/`))) {
       problems.push(`files landed in a /Game/Fab folder other than the expected ${exact.root}`);
@@ -408,4 +422,61 @@ export function pickInstallRecord(parsed) {
   if (installs.length === 0) return { record: null, error: 'the install record holds no InstallFabListing call' };
   if (installs.length > 1) return { record: null, error: `the install record holds ${installs.length} InstallFabListing calls; pass a file with one` };
   return { record: installs[0], error: null };
+}
+
+// ---------- the native rehearsal's receipt (fab_readback_proof.mjs)
+
+export const REHEARSAL_SCHEMA = 'agent-unreal-fab-readback-rehearsal@1';
+/** Every rehearsal receipt carries this: what landed was placed by a script, not downloaded by Fab. */
+export const REHEARSAL_LABEL = 'rehearsal: engine sample content placed by script, not a Fab install';
+
+/**
+ * A fact value a receipt may carry: booleans, numbers and null as they are; a string only when it is at most 160 characters of
+ * letters, digits, '_', spaces and . / ( ) , ' - (so no ':' or '\') and, if it starts with '/', is a /Game/ or /Engine/ object path
+ * (an enum name such as BLEND_Opaque, a package path); any other string becomes 'present'. Arrays and objects are reduced the same way, item by item.
+ */
+export function receiptFact(value) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const pathOk = !value.startsWith('/') || /^\/(Game|Engine)\//.test(value);
+    return value.length <= 160 && pathOk && /^[\w ./(),'-]*$/.test(value) ? value : 'present';
+  }
+  if (Array.isArray(value)) return value.map(receiptFact);
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, receiptFact(v)]));
+  return 'present';
+}
+
+/**
+ * A read-back record (agent-unreal-fab-readback@1) reduced for a committed receipt: state, roots, landed paths, class counts, and per
+ * mesh (unreal_import_native.py read_back) and per material (asset_probe.py) the fields present with receiptFact values. Problems are
+ * counted, never copied: editor text can name the machine. Run the result through receipt-sanitize.mjs scrub as well.
+ */
+export function rehearsalFacts(record) {
+  if (!isObject(record)) return null;
+  const problems = Array.isArray(record.problems) ? record.problems : [];
+  return scrub({
+    schema: record.schema ?? null,
+    state: record.state ?? null,
+    completionSignal: record.completionSignal ?? null,
+    listingId: record.listingId ?? null,
+    assetFormat: record.assetFormat ?? null,
+    kind: record.kind ?? null,
+    snapshots: { before: record.snapshots?.before ? { files: record.snapshots.before.files } : null, after: record.snapshots?.after ? { files: record.snapshots.after.files } : null },
+    expectedRoots: (record.expectedRoots ?? []).map((r) => r.root),
+    landedPaths: record.landedPaths ?? [],
+    roots: record.roots ?? [],
+    counts: { added: (record.added ?? []).length, changed: (record.changed ?? []).length, removed: (record.removed ?? []).length },
+    classes: record.classes ?? null,
+    meshes: Array.isArray(record.meshes) ? record.meshes.map((m) => ({
+      fieldsPresent: Object.keys(m ?? {}).filter((k) => k !== 'unreadable').sort(),
+      unreadable: Object.keys(m?.unreadable ?? {}).sort(),
+      facts: receiptFact(Object.fromEntries(Object.entries(m ?? {}).filter(([k]) => k !== 'unreadable'))),
+    })) : null,
+    materials: Array.isArray(record.materials) ? record.materials.map((m) => ({
+      class: receiptFact(m?.class ?? null),
+      fieldsPresent: Object.keys(m ?? {}).sort(),
+      facts: receiptFact(m ?? {}),
+    })) : null,
+    problems: { count: problems.length, fromEditor: problems.filter((p) => typeof p === 'string' && p.startsWith('editor:')).length },
+  });
 }

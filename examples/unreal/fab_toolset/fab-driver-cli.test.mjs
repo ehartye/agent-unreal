@@ -14,8 +14,9 @@ import { buildStampedPlan, editorEnv } from './fab-driver-plan.mjs';
 import { runtimeTools } from './fab-probe-checks.mjs';
 import {
   CLI_RECEIPT_SCHEMA, DRY_RUN_SCHEMA, EXIT, RUN_SCHEMA, buildCliReceipt, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen,
-  outputPathFormProblem, outputPathProblem, ownArgText, parseCliArgs, redactCliArgs, runExitCode, runRecords,
+  outputPathFormProblem, outputPathProblem, ownArgText, parseCliArgs, readbackBefore, redactCliArgs, runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
+import { SNAPSHOT_SCHEMA, snapshotProblems } from './fab-readback-checks.mjs';
 
 const CLI = join(import.meta.dirname, 'fab_driver.mjs');
 const INSTALL = { listingId: IDS.listing, assetFormat: 'glb' };
@@ -436,6 +437,82 @@ test('the CLI refuses a --report that would overwrite the .uproject or a file it
   assert.equal(cli(['--call', 'SearchFabListings', '--report', earlier]).status, EXIT.ok);
   assert.equal(cli(['--call', 'SearchFabSellers', '--args', '{"sellerName":"abc"}', '--report', earlier]).status, EXIT.ok);
   assert.deepEqual(JSON.parse(readFileSync(earlier, 'utf8')).calls.map((c) => c.tool), ['SearchFabSellers']);
+});
+
+test('only a plan that installs takes the read-back\'s before snapshot, once, and carries it under readback.before', () => {
+  const installs = buildStampedPlan([{ tool: 'GetFabListingDetails', args: { listingId: IDS.listing } }, { tool: 'InstallFabListing', args: INSTALL }]).plan;
+  const reads = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'GetFabListingDetails', args: { listingId: IDS.listing } }]).plan;
+  let taken = 0;
+  const snapshot = () => { taken += 1; return { schema: SNAPSHOT_SCHEMA, files: {} }; };
+  assert.deepEqual(readbackBefore(installs, snapshot), { readback: { before: { schema: SNAPSHOT_SCHEMA, files: {} } } });
+  assert.equal(taken, 1);
+  // A read-only plan installs nothing: no snapshot is taken and the run output has no readback key.
+  assert.deepEqual(readbackBefore(reads, snapshot), {});
+  assert.deepEqual(readbackBefore(null, snapshot), {});
+  assert.equal(taken, 1);
+});
+
+test('the CLI takes the before snapshot after every refusal and before the editor starts: an editor that cannot start still leaves it in the output', (t) => {
+  const dir = tempDir(t);
+  // A project with one placeholder package (bytes, not an asset) and an engine folder whose UnrealEditor.exe is a text file: the
+  // CLI passes every pre-launch check, takes the snapshot, and then the operating system refuses to start the "editor".
+  const projectDir = join(dir, 'Caller');
+  mkdirSync(join(projectDir, 'Content', 'Existing'), { recursive: true });
+  writeFileSync(join(projectDir, 'Content', 'Existing', 'SM_Old.uasset'), 'placeholder');
+  const project = uprojectWith(projectDir, [['PythonScriptPlugin', true], ['ToolsetRegistry', true]]);
+  const engine = join(dir, 'engine');
+  for (const [rel, text] of [['Binaries/Win64/UnrealEditor.exe', 'not a program'], ['Plugins/Fab/Fab.uplugin', '{}'],
+    ['Plugins/Experimental/ToolsetRegistry/ToolsetRegistry.uplugin', '{}'], ['Plugins/Marketplace/SynthEng/SynthEng.uplugin', '{}']]) {
+    mkdirSync(join(engine, 'Engine', ...rel.split('/').slice(0, -1)), { recursive: true });
+    writeFileSync(join(engine, 'Engine', ...rel.split('/')), text);
+  }
+  const run = (calls) => {
+    const report = join(dir, `run-${calls.length}-${Date.now()}.json`);
+    const r = cli(['--execute', '--engine', engine, '--project', project, ...calls, '--timeout', '20', '--report', report]);
+    assert.equal(r.status, EXIT.notAllOk, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), out, 'the report is the same output');
+    assert.equal(out.editor.launched, false, 'the stand-in editor did not start');
+    assert.ok(out.editor.spawnError);
+    return out;
+  };
+  const out = run(['--call', 'GetFabListingDetails', '--args', JSON.stringify({ listingId: IDS.listing }), '--call', 'InstallFabListing', '--args', JSON.stringify(INSTALL)]);
+  const { before } = out.readback;
+  assert.deepEqual(snapshotProblems(before), []);
+  assert.deepEqual(Object.keys(before.files), ['/Game/Existing/SM_Old', 'Engine/Plugins/Marketplace/SynthEng/SynthEng.uplugin']);
+  assert.deepEqual([before.project, before.scope], ['Caller', { content: true, projectPlugins: true, enginePlugins: true }]);
+  const text = JSON.stringify(out.readback);
+  assert.equal(text.includes(dir) || text.includes(dir.replace(/\\/g, '\\\\')) || /[A-Za-z]:[\\/]/.test(text), false, 'no absolute path in readback');
+  // The records are incomplete (the editor never ran); the snapshot does not depend on them.
+  assert.deepEqual(out.records.map((r) => r.state), ['incomplete', 'incomplete']);
+  const reads = run(['--call', 'SearchFabListings', '--args', '{}']);
+  assert.equal('readback' in reads, false, 'a read-only plan carries no snapshot');
+  // A refusal before launch carries none either.
+  const refused = cli(['--execute', '--engine', join(dir, 'no-engine'), '--project', project, '--call', 'InstallFabListing', '--args', JSON.stringify(INSTALL)]);
+  assert.equal(refused.status, EXIT.refused);
+  assert.equal('readback' in JSON.parse(refused.stdout), false);
+});
+
+test('fab_readback.mjs outputs follow the same path rules: --out and --ledger stay out of the project file and folders', () => {
+  const root = ['D:', 'Work', 'Game'].join('\\');
+  const uproject = `${root}\\Game.uproject`;
+  const problem = (path, kind, existing = null, overwritable) => outputPathProblem({ path, uproject, kind, existing, overwritable, ignoreCase: true });
+  for (const kind of ['out', 'ledger']) {
+    assert.match(problem(uproject, kind), new RegExp(`--${kind} may not be a \\.uproject file`));
+    assert.match(problem(`${root}\\Other.uproject`, kind), /\.uproject file/);
+    for (const folder of ['Content', 'Config', 'Source', 'Plugins']) assert.match(problem(`${root}\\${folder}\\x.json`, kind), new RegExp(`--${kind} is inside the project's ${folder} folder`));
+    assert.match(problem('E:\\dir', kind, { isDirectory: true }), /existing folder/);
+    assert.match(problem('E:\\x.json:s', kind), /alternate data stream/);
+  }
+  // The default ledger sits at the project root, beside the .uproject: allowed.
+  assert.equal(problem(`${root}\\FabLedger.json`, 'ledger'), null);
+  // An existing ledger file is judged by fab-ledger.mjs (which refuses a non-ledger), not here.
+  assert.equal(problem(`${root}\\FabLedger.json`, 'ledger', { isDirectory: false, text: 'not json' }), null);
+  // --out replaces only what fab_readback.mjs writes.
+  const outputs = ['agent-unreal-fab-snapshot@1', 'agent-unreal-fab-readback@1'];
+  assert.match(problem('E:\\notes.txt', 'out', { isDirectory: false, text: 'mine' }, outputs), /not an earlier output of fab_readback\.mjs/);
+  assert.match(problem('E:\\run.json', 'out', { isDirectory: false, text: JSON.stringify({ schema: RUN_SCHEMA }) }, outputs), /not an earlier output/);
+  assert.equal(problem('E:\\rb.json', 'out', { isDirectory: false, text: JSON.stringify({ schema: outputs[1] }) }, outputs), null);
 });
 
 test('the committed CLI receipt shows the native run: both no-sign-in searches recorded, and the install dry run launched nothing', () => {
