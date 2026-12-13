@@ -1,7 +1,7 @@
 // Pure logic for driving Epic's Fab toolset (FabToolset.FabToolset 1.0): no Unreal, no file system, no network, no dependencies.
 //   - the six tools: callable PascalCase name, the snake_case alias Epic's descriptions use, sign-in need, argument spec
 //   - validateCall: refuses unknown tools, unknown keys, wrong types, values the engine would refuse or silently ignore
-//   - planCalls: the ordered call plan; a dry run never contains an InstallFabListing or FabSignIn execution
+//   - planCalls: the ordered call plan; a dry run executes nothing and reports calls, wouldInstall, suppressed and refused
 //   - decodeResult: the Python adapter's { complete, error, value } and an MCP call_tool result, returnValue decoded twice
 //   - classify / isSuccess: one state from a closed set, matched against the engine's own literal strings
 //   - makeRecord / summarizeSearchPage: machine-readable receipts with no seller-written text
@@ -210,16 +210,14 @@ export function validateCall(tool, args = {}) {
  * The ordered plan for a list of { tool, args } requests.
  *
  * dryRun is on unless options.dryRun is exactly false, so a missing or mistyped flag cannot start a download.
- * In a dry run:
- *   - InstallFabListing never appears in calls. It yields a wouldInstall entry with the listing, format and the optional
+ * A dry run executes nothing and launches nothing: it is the validated plan, reported. fab_driver.mjs prints it and stops without
+ * starting an editor, and fab_driver.py refuses any plan that does not say dryRun false. In a dry run:
+ *   - calls lists the requests that an executing plan would send: the four read-only tools.
+ *   - InstallFabListing is never in calls. It yields a wouldInstall entry with the listing, format and the optional
  *     engineVersion, distributionMethod and fileId; the title is reduced to hasTitle, since it is seller text.
- *   - FabSignIn never appears in calls either. It opens the system browser (FT:637-646) and changes the account state the
- *     run is observing, which a dry run must not do; it lands in suppressed with that reason.
- *   - The four read-only tools still execute: they change nothing in the project or the account, and their answers are what
- *     a dry run is for (what would install, and whether it is owned). The signed-in ones (listing details, library) sign in
- *     silently only: SendSignedInRequest -> EnsureSignedIn -> FabAuthentication::EnsureLoggedIn (FCC:580, FabAgentsApi.cpp:81-113,
- *     FabAuthentication.cpp:613-653) tries a stored credential or exchange code and otherwise reports not signed in; the browser
- *     portal is reached only through LoginUsingAccountPortal (FabAuthentication.cpp:557-570), which FabSignIn calls (FabModule.cpp:203-205).
+ *   - FabSignIn is never in calls either. It opens the system browser (FT:637-646) and changes the account state the
+ *     run is observing; it lands in suppressed with that reason.
+ * Only dryRun false puts every valid request, install and sign-in included, in calls.
  * A refused request is never planned, dry or not, and makes ok false; the caller should run nothing when ok is false.
  */
 export function planCalls(requests, options = {}) {
@@ -324,12 +322,10 @@ export function isSuccess(state) {
 
 // Error matchers, anchored only (exact, prefix, suffix or a whole-string regex): the engine appends server detail after a fixed text
 // (FCC:168-170), puts server detail before one (FCC:219) and wraps another error (FTJ:868-872), so a substring match would let that
-// foreign text pick the state. Checked in order; the first match wins.
+// foreign text pick the state. Checked in order; the first match wins. Order: exact and prefix matchers (fixed text at the start)
+// first, then whole-string regexes, and the one suffix matcher last, so server detail appended after a fixed prefix can never
+// reach a suffix and pick its state.
 const ERROR_MATCHERS = [
-  // Suffix: "<Fab's EULA detail> This cannot be accepted from here: ..." (FCC:216-220); the detail names an agreement (FCP:938-949).
-  { state: 'eula-not-accepted', suffix: ' This cannot be accepted from here: to accept it, open the Fab plugin in the editor and choose Add to library or Download on any item, then try the install again.', cite: 'FCC:219' },
-  { state: 'invalid-arguments', suffix: ': the input is not a JSON object.', cite: 'FT:1426' },
-
   { state: 'not-signed-in', exact: 'Not signed in to Fab. Use fab_sign_in to sign in, then try again.', cite: 'FCC:43' },
   { state: 'sign-in-unavailable', exact: 'Fab sign-in is not available in this editor, so your Fab library, listing details and downloads cannot be reached from here.', cite: 'FCC:47' },
   { state: 'sign-in-unavailable', prefix: 'Fab sign-in cannot be started in this editor session, and calling fab_sign_in again will fail the same way.', cite: 'FT:1373-1377' },
@@ -354,7 +350,7 @@ const ERROR_MATCHERS = [
   { state: 'ambiguous-not-available', prefix: 'Fab has no such download. The listing may not offer that format or engine version, you may not own the license to it, or this account may not have the agents API enabled.', cite: 'FCC:235-238' },
   { state: 'missing', prefix: 'Fab has no such listing, or this account does not have the agents API enabled.', cite: 'FCC:426' },
   { state: 'missing', prefix: 'Fab has no such listing, or it is not publicly visible.', cite: 'FCC:427' },
-  { state: 'seller-search-unavailable', prefix: "Fab's seller search is not available: this Fab deployment may not have it yet, or this account does not have the agents API enabled.", cite: 'FCC:897-899' },
+  { state: 'seller-search-unavailable', prefix: "Fab's seller search is not available: this Fab deployment may not have it yet, or this account does not have the agents API enabled.", cite: 'FCC:897-898' },
 
   // Fab answered with a body the parser could not use (FCP); distinct from malformed, which is the toolset's own value.
   { state: 'response-unreadable', exact: 'Fab returned a response that could not be read as JSON.', cite: 'FCP:386, FCP:665, FCP:838' },
@@ -414,6 +410,12 @@ const ERROR_MATCHERS = [
   { state: 'registry-unavailable', exact: 'Editor is not available', cite: 'TR/ToolsetRegistrySubsystem.cpp:28' },
   { state: 'registry-unavailable', exact: 'ToolsetRegistrySubsystem subsystem is not available', cite: 'TR/ToolsetRegistrySubsystem.cpp:36' },
   { state: 'registry-unavailable', exact: 'ToolsetRegistry not available', cite: 'MCP ModelContextProtocolToolsetRegistryAdapter.cpp:41, :240' },
+
+  // "<ToolName>: the input is not a JSON object." (FT:1426): the whole string, one of the six names, nothing before or after.
+  { state: 'invalid-arguments', regex: /^(SearchFabListings|SearchFabSellers|GetFabListingDetails|SearchFabMyLibrary|InstallFabListing|FabSignIn): the input is not a JSON object\.$/, cite: 'FT:1426' },
+
+  // Suffix, last: "<Fab's EULA detail> This cannot be accepted from here: ..." (FCC:216-220); the detail names an agreement (FCP:938-949).
+  { state: 'eula-not-accepted', suffix: ' This cannot be accepted from here: to accept it, open the Fab plugin in the editor and choose Add to library or Download on any item, then try the install again.', cite: 'FCC:219' },
 ];
 
 /** The matcher table, for receipts and tests: [{ state, kind, text, cite }]. */

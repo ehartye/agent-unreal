@@ -9,17 +9,16 @@ Unreal Build Tool (`UEBuildTarget.ValidatePlugin`) can warn that "Plugin 'Fab' d
 dependency". `fab_build_matrix.mjs` checks whether this combination stops a project from building.
 
 Status: ran 2026-12-13 on Windows: an installed Launcher engine at the pinned release (its `Build.version` names an
-earlier patch and changelist than `UnrealEditor.exe` reports; the receipt records both), prebuilt Fab 0.0.23, Visual Studio 2022 MSVC 14.44.35223, Windows SDK
-10.0.26100.0, Win64 Development. **Not reproduced.** For all four plugin configurations, the Development Editor target
+earlier patch and changelist than `UnrealEditor.exe` reports; the receipt records both), prebuilt Fab 0.0.23, Visual Studio 2022 (MSVC and Windows SDK
+versions in the receipt), Win64 Development. **Not reproduced.** For all four plugin configurations, the Development Editor target
 and the Development Game target built with Unreal Build Tool exit code 0. Each build compiled `FabMatrixProbe.cpp` and
 linked `UnrealEditor-FabMatrixProbe.dll` (Editor) or `FabMatrix.exe` (Game). In each Editor build, the target receipt's
 `BuildPlugins` list showed the requested plugin set. The UHT manifest showed the matching module graph: the `Fab` module
 was in the graph for b, c and d, and the `ToolsetRegistry` module was in it only for b. So with ToolsetRegistry off (c and
 the defaults, d), the project built with the Fab module in its graph and without ToolsetRegistry. No build logged the
 undeclared-dependency warning or any other line naming Fab or ToolsetRegistry. That fits UBT not adding the private
-dependencies of the prebuilt Fab module to the graph; this matrix observed it but did not trace it in UBT. The matrix ran
-four times with the same result; each build took 29 to 47 s. Details are in
-[`fab-build-matrix-receipt.json`](fab-build-matrix-receipt.json).
+dependencies of the prebuilt Fab module to the graph; this matrix observed it but did not trace it in UBT. In the
+receipted run each build took 32 to 34 s. Details are in [`fab-build-matrix-receipt.json`](fab-build-matrix-receipt.json).
 
 ## The configurations
 
@@ -78,8 +77,11 @@ The runner takes these options:
 - `--receipt` writes the receipt somewhere other than this folder.
 
 Full Build.bat output and the UBT `-Log` files are kept under `--logs`, unsanitised. Do not commit them. The runner deletes
-each project and then checks that no process still names a project folder. It exits 0 when every build left complete
-evidence and 1 when any build is inconclusive. A failing build is a finding, so it does not set the exit code.
+each project and then checks that no process still names a project folder. Paths go through the shared sanitiser
+(`../receipt-sanitize.mjs`). The runner refuses to write a receipt that still names this machine (home folder, user name or
+host name) and exits 1 without writing it. Otherwise it exits 0 when every build left complete evidence and 1 when any build
+is inconclusive. A failing build is a finding, so it does not set the exit code.
 
-`node --test examples/unreal/fab_toolset/build_matrix/fab-build-matrix.test.mjs` checks the pure parts and the committed
-receipt without an engine. It runs as part of `node scripts/check.mjs`.
+`node --test examples/unreal/fab_toolset/build_matrix/fab-build-matrix.test.mjs` checks the pure parts without an engine. It
+also checks that the committed receipt has all four configurations built on both targets with exit 0, and a finding that
+starts with `not reproduced`. It runs as part of `node scripts/check.mjs`.

@@ -132,7 +132,7 @@ const requests = () => [
   { tool: 'GetFabListingDetails', args: { listingId: IDS.listing } },
 ];
 
-test('a dry run executes no install and no sign-in, by name or alias, and records what would install', () => {
+test('a dry run lists the reads that would run, never an install or sign-in by name or alias, and records what would install', () => {
   for (const options of [{ dryRun: true }, {}, { dryRun: 'false' }, { dryRun: 0 }, undefined]) {
     const plan = planCalls(requests(), options);
     assert.equal(plan.dryRun, true, JSON.stringify(options));
@@ -276,6 +276,9 @@ test('the matcher table is anchored and cites a source for every entry', () => {
     assert.match(m.cite, /^(FT|FTJ|FCC|FCP|TR\/|MCP )/, m.text);
     if (m.kind === 'regex') assert.match(m.text, /^\/\^/, `regex is anchored at the start: ${m.text}`);
   }
+  // Suffix matchers run last, so server text appended after a fixed prefix cannot reach one first.
+  const kinds = ERROR_MATCHER_TABLE.map((m) => m.kind);
+  assert.ok(kinds.lastIndexOf('exact') < kinds.indexOf('suffix') && kinds.lastIndexOf('prefix') < kinds.indexOf('suffix') && kinds.lastIndexOf('regex') < kinds.indexOf('suffix'));
 });
 
 test('every state in the closed set is reachable, and only ok is success', () => {

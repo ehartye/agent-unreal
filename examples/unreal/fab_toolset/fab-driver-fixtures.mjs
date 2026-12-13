@@ -186,4 +186,9 @@ export const LOOKALIKE_ERRORS = Object.freeze([
   ['unknown-error', EULA_SUFFIX, 'the suffix alone, with no detail before it'],
   ['unknown-error', `${UEM_EULA_DETAIL}${EULA_SUFFIX} (synthetic trailing text)`, 'the EULA text must end the message, as FCC:219 writes it'],
   ['unknown-error', 'Synthetic future error the classifier has never seen.', 'anything unmatched'],
+  ['missing', 'Fab has no such listing, or it is not publicly visible. Fab says: x: the input is not a JSON object.', 'server detail ending like FT:1426 keeps the 404 prefix state'],
+  ['missing', `Fab has no such listing, or it is not publicly visible. Fab says: x${EULA_SUFFIX}`, 'server detail ending like the EULA suffix keeps the 404 prefix state (FCC:168-170)'],
+  ['download-rejected', `Fab rejected the download request: x${EULA_SUFFIX}`, 'a 400 detail ending like the EULA suffix keeps the prefix state (FCC:204-205)'],
+  ['unknown-error', 'SomeOtherTool: the input is not a JSON object.', 'FT:1426 names one of the six tools'],
+  ['unknown-error', 'Synthetic wrapper. InstallFabListing: the input is not a JSON object.', 'FT:1426 is the whole string, not a suffix'],
 ]);

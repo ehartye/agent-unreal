@@ -1,5 +1,5 @@
-// Pure parts of fab_build_matrix.mjs: the plugin configurations, reading a Build.bat log and a UBT target receipt, the per-build
-// verdict and the sanitiser that keeps machine paths out of the committed receipt. No Unreal, no file system.
+// Pure parts of fab_build_matrix.mjs: the plugin configurations, reading a Build.bat log and a UBT target receipt and the per-build
+// verdict. The sanitiser that keeps machine paths out of the committed receipt is ../receipt-sanitize.mjs. No Unreal, no file system.
 import { pluginEntry } from '../../native-build.mjs';
 
 export const PROJECT = 'FabMatrix';
@@ -119,23 +119,6 @@ export function judgeBuild({ build, parsed, plugins, modules, binaryExists, expe
     else for (const [name, want] of Object.entries(expect)) if (modules[name] !== want) reasons.push(`${name} module in the UHT manifest: ${modules[name]}, expected ${want}`);
   }
   return { verdict: reasons.length ? 'inconclusive' : 'built', reasons };
-}
-
-/**
- * Replaces machine paths with placeholders. `replacements` is [[path, placeholder], ...]; longer paths should come first. Each
- * path is matched case-insensitively in backslash and forward-slash form. A final pass replaces any remaining
- * <drive>:\Users\<name> prefix with <home>.
- */
-export function sanitize(text, replacements = []) {
-  let out = String(text ?? '');
-  for (const [path, placeholder] of replacements) {
-    if (!path) continue;
-    const trimmed = String(path).replace(/[\\/]+$/, '');
-    for (const form of new Set([trimmed.replace(/\//g, '\\'), trimmed.replace(/\\/g, '/')])) {
-      out = out.replace(new RegExp(escape(form), 'gi'), placeholder);
-    }
-  }
-  return out.replace(/\b[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/g, '<home>');
 }
 
 /** One line of finding text from the per-build verdicts. */

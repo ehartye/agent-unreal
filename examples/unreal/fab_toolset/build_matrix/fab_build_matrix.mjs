@@ -13,7 +13,8 @@ import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { discoverToolchain, writeCodeProject, buildEditor, buildGame } from '../../native-build.mjs';
-import { PROJECT, MODULE, selectConfigs, expectedBinary, parseBuildLog, receiptPlugins, uhtModules, judgeBuild, sanitize, summarizeFinding } from './fab-build-matrix-checks.mjs';
+import { PROJECT, MODULE, selectConfigs, expectedBinary, parseBuildLog, receiptPlugins, uhtModules, judgeBuild, summarizeFinding } from './fab-build-matrix-checks.mjs';
+import { machineTermsIn, sanitize } from '../receipt-sanitize.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -131,11 +132,16 @@ const receipt = {
   },
   cleanup: { projectsRemoved: keep ? false : removed, kept: keep, leftoverProcesses: Number(leftovers) },
 };
-const out = JSON.stringify(receipt, null, 2) + '\n';
-const nonAscii = [...out].find((ch) => ch.charCodeAt(0) > 127);
-writeFileSync(receiptPath, nonAscii ? out.replace(/[^\x00-\x7f]/g, '?') : out);
-const machine = [homedir(), userInfo().username, hostname()].filter((t) => t && t.length > 2 && out.toLowerCase().includes(t.toLowerCase()));
+const raw = JSON.stringify(receipt, null, 2) + '\n';
+const out = raw.replace(/[^\x00-\x7f]/g, '?');
 console.log(`finding: ${finding}`);
-console.log(`receipt: ${receiptPath}${machine.length ? ' (WARNING: contains a machine-specific term)' : ''}`);
 console.log(`cleanup: projects removed ${receipt.cleanup.projectsRemoved}, leftover processes ${receipt.cleanup.leftoverProcesses}${keep ? `, kept ${roots.join(', ')}` : ''}`);
-process.exit(results.some((r) => r.verdict === 'inconclusive') || machine.length ? 1 : 0);
+// Refused before anything is written: a receipt that still names this machine never reaches the repository.
+const machine = machineTermsIn(out, [homedir(), userInfo().username, hostname()]);
+if (machine.length) {
+  console.error(`receipt NOT written: it would carry ${machine.length} machine-specific terms`);
+  process.exit(1);
+}
+writeFileSync(receiptPath, out);
+console.log(`receipt: ${receiptPath}`);
+process.exit(results.some((r) => r.verdict === 'inconclusive') ? 1 : 0);

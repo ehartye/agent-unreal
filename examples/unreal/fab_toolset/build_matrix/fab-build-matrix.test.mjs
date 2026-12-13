@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIGS, selectConfigs, pluginBlock, expectedBinary, parseBuildLog, receiptPlugins, uhtModules, judgeBuild, sanitize, summarizeFinding } from './fab-build-matrix-checks.mjs';
+import { CONFIGS, selectConfigs, pluginBlock, expectedBinary, parseBuildLog, receiptPlugins, uhtModules, judgeBuild, summarizeFinding } from './fab-build-matrix-checks.mjs';
 
 // Shaped like the Build.bat output of the 5.8 editor build of this project (paths shortened).
 const editorLog = `Using bundled DotNet SDK version: 10.0 win-x64
@@ -101,15 +101,6 @@ test('judgeBuild needs exit 0, the compile and link lines, the binary and the ex
   assert.equal(judgeBuild({ ...ok, expect: undefined, plugins: receiptPlugins(receipt([])) }).verdict, 'built');
 });
 
-test('sanitize replaces given paths in both slash styles and any remaining home folder', () => {
-  const line = 'C:\\Users\\<user>\\AppData\\Local\\Temp\\fab-build-matrix-a-1\\FabMatrix.uproject and c:/users/<user>/appdata/local/temp/x and C:\\Program Files\\Epic Games\\UE_5.8\\Engine';
-  const out = sanitize(line, [['C:\\Users\\<user>\\AppData\\Local\\Temp\\fab-build-matrix-a-1', '<project>'], ['C:/Program Files/Epic Games/UE_5.8', '<engine>'],
-    ['C:\\Users\\<user>\\AppData\\Local\\Temp\\', '<tmp>']]);
-  assert.equal(out, '<project>\\FabMatrix.uproject and <tmp>/x and <engine>\\Engine');
-  assert.equal(sanitize('Log file: C:\\Users\\<user>\\AppData\\Local\\UnrealBuildTool\\Log.txt'), 'Log file: <home>\\AppData\\Local\\UnrealBuildTool\\Log.txt');
-  assert.equal(sanitize('D:/Users/<user> y'), '<home> y');
-});
-
 test('summarizeFinding reports a failed build first, then incomplete evidence, else not reproduced', () => {
   const built = { config: 'a', target: 'Editor', verdict: 'built' };
   assert.match(summarizeFinding([built, { ...built, config: 'c' }]), /^not reproduced/);
@@ -118,12 +109,22 @@ test('summarizeFinding reports a failed build first, then incomplete evidence, e
   assert.equal(summarizeFinding([]), 'inconclusive: no editor builds');
 });
 
-test('the committed receipt is sanitised, ASCII and covers every configuration on the editor target', () => {
+test('the committed receipt is sanitised, ASCII, and shows all four configurations built on both targets', () => {
   const text = readFileSync(join(import.meta.dirname, 'fab-build-matrix-receipt.json'), 'utf8');
   assert.equal([...text].every((ch) => ch.charCodeAt(0) < 128), true);
   assert.doesNotMatch(text, /[A-Za-z]:[\\/]+Users[\\/]/i);
   const r = JSON.parse(text);
   assert.equal(r.schema, 'agent-unreal-fab-build-matrix@1');
-  for (const id of ['a', 'b', 'c']) assert.ok(r.builds.some((b) => b.config === id && b.target === 'Editor'), `config ${id} Editor`);
-  for (const b of r.builds) assert.ok(['built', 'failed', 'inconclusive'].includes(b.verdict));
+  assert.equal(r.builds.length, 8);
+  for (const id of ['a', 'b', 'c', 'd']) {
+    for (const target of ['Editor', 'Game']) {
+      const b = r.builds.find((x) => x.config === id && x.target === target);
+      assert.ok(b, `config ${id} ${target}`);
+      assert.equal(b.exit, 0, `config ${id} ${target} exit`);
+      assert.equal(b.verdict, 'built', `config ${id} ${target} verdict`);
+      assert.deepEqual(b.reasons, [], `config ${id} ${target} reasons`);
+    }
+  }
+  assert.match(r.finding, /^not reproduced: /);
+  assert.equal(r.cleanup.leftoverProcesses, 0);
 });

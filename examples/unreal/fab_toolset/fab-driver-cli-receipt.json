@@ -1,0 +1,188 @@
+{
+  "schema": "agent-unreal-fab-driver-cli@1",
+  "date": "2026-12-13",
+  "engine": {
+    "reportedByEditor": "5.8.4-58210709+++UE5+Release-5.8",
+    "buildVersion": "5.8.3 (CL 58210709)",
+    "distribution": "installed Launcher binary engine"
+  },
+  "fab": {
+    "version": "0.0.23"
+  },
+  "route": "python-toolset-registry",
+  "entryPoint": "examples/unreal/fab_toolset/fab_driver.mjs",
+  "project": {
+    "location": "<tmp>\\fab-driver-cli-<random>",
+    "uprojectPlugins": [
+      {
+        "Name": "PythonScriptPlugin",
+        "Enabled": true
+      },
+      {
+        "Name": "EditorScriptingUtilities",
+        "Enabled": true
+      },
+      {
+        "Name": "ToolsetRegistry",
+        "Enabled": true
+      },
+      {
+        "Name": "Fab",
+        "Enabled": true
+      }
+    ],
+    "precondition": {
+      "ok": true,
+      "errors": [],
+      "plugins": {
+        "PythonScriptPlugin": true,
+        "ToolsetRegistry": true,
+        "Fab": true
+      }
+    }
+  },
+  "execute": {
+    "command": [
+      "node",
+      "examples/unreal/fab_toolset/fab_driver.mjs",
+      "--execute",
+      "--engine",
+      "<engine>",
+      "--project",
+      "<project>\\FabDriverCli.uproject",
+      "--call",
+      "SearchFabListings",
+      "--args",
+      "{\"keywords\":\"rock\",\"count\":2}",
+      "--call",
+      "SearchFabSellers",
+      "--args",
+      "{\"sellerName\":{\"present\":true,\"length\":10},\"count\":2}",
+      "--report",
+      "<logs>\\run.json",
+      "--logs",
+      "<logs>\\driver",
+      "--timeout",
+      "600"
+    ],
+    "exitCode": 0,
+    "planDigest": "de8b7d293350e36165c8a6edba2dd485313a927e074eb564fc03a6dfe9933ea6",
+    "editor": {
+      "launched": true,
+      "exit": 0,
+      "seconds": 22,
+      "timedOut": false,
+      "staysOpen": false
+    },
+    "adapter": {
+      "reportWritten": true,
+      "refused": null,
+      "raisedError": false,
+      "registered": true,
+      "toolNamesAtRuntime": [
+        "FabToolset.FabToolset.SearchFabListings",
+        "FabToolset.FabToolset.SearchFabSellers",
+        "FabToolset.FabToolset.GetFabListingDetails",
+        "FabToolset.FabToolset.SearchFabMyLibrary",
+        "FabToolset.FabToolset.InstallFabListing",
+        "FabToolset.FabToolset.FabSignIn"
+      ],
+      "editorStaysOpen": false,
+      "embeddedPython": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]"
+    },
+    "records": [
+      {
+        "tool": "SearchFabListings",
+        "alias": "search_fab_listings",
+        "arguments": {
+          "keywords": "rock",
+          "count": 2
+        },
+        "route": "python",
+        "complete": true,
+        "error": null,
+        "problem": null,
+        "state": "ok",
+        "success": true,
+        "seconds": 0.5,
+        "page": {
+          "resultCount": 2,
+          "listingIds": [
+            "66f241e5-43fa-47c0-a475-07b2d1391f7e",
+            "5fc66c1c-7dfd-4e4c-ae11-882c25c1d9e4"
+          ],
+          "sellerIds": [],
+          "hasNextCursor": true,
+          "listingTypes": {
+            "3d-model": 2
+          }
+        }
+      },
+      {
+        "tool": "SearchFabSellers",
+        "alias": "search_fab_sellers",
+        "arguments": {
+          "sellerName": {
+            "present": true,
+            "length": 10
+          },
+          "count": 2
+        },
+        "route": "python",
+        "complete": true,
+        "error": null,
+        "problem": null,
+        "state": "ok",
+        "success": true,
+        "seconds": 0.2,
+        "page": {
+          "resultCount": 2,
+          "listingIds": [],
+          "sellerIds": [
+            "o-aa83a0a9bc45e98c80c1b1c9d92e9e",
+            "o-xw8l3fb5gbk9wx55ykc5jk53agapbd"
+          ],
+          "hasNextCursor": true,
+          "listingTypes": {}
+        }
+      }
+    ]
+  },
+  "dryRuns": [
+    {
+      "request": [
+        {
+          "tool": "InstallFabListing",
+          "args": {
+            "listingId": "00000000-0000-0000-0000-000000000001",
+            "assetFormat": "glb"
+          }
+        }
+      ],
+      "exitCode": 0,
+      "launched": false,
+      "ok": true,
+      "dryRun": true,
+      "calls": [],
+      "wouldInstall": [
+        {
+          "index": 0,
+          "tool": "InstallFabListing",
+          "alias": "install_fab_listing",
+          "listingId": "00000000-0000-0000-0000-000000000001",
+          "assetFormat": "glb",
+          "hasTitle": false
+        }
+      ],
+      "suppressed": [],
+      "refused": []
+    }
+  ],
+  "cleanup": {
+    "projectRemoved": true,
+    "leftoverProcesses": 0,
+    "unrealEditorProcessesBefore": 0,
+    "unrealEditorProcessesAfterDryRun": 0,
+    "unrealEditorProcessesAfter": 0
+  }
+}

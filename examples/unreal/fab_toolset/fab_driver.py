@@ -1,27 +1,36 @@
 """Execute a validated plan of Fab toolset calls inside the Unreal editor and record each raw result (UE 5.8, Fab plugin).
 
 This is the editor-side half of the Fab driver. Node plans and judges; this file only executes and records:
-  - fab-driver-checks.mjs validates the calls and builds the plan (planCalls with dryRun false), and fab-probe-checks.mjs
-    (buildProbePlan) writes it as a plan document with a validation stamp;
+  - fab-driver-checks.mjs validates the calls (planCalls with dryRun false) and fab-driver-plan.mjs (buildStampedPlan) writes
+    them as a plan document with a validation stamp; fab_driver.mjs (any of the six tools) and fab_probe.mjs (the probe
+    allowlist) both build it that way;
   - this script refuses a plan that is a dry run, lacks the stamp, does not match its digest, names a tool outside the plan's
-    allowedTools or asks InstallFabListing to run without listingId and assetFormat, then calls each tool in order through
+    allowedTools, has a call that is not an object with JSON-object arguments, or asks InstallFabListing to run without
+    listingId and assetFormat, then calls each tool in order through
     unreal.ToolsetRegistry.execute_tool("FabToolset.FabToolset", <PascalCase tool>, <JSON arguments>);
   - it writes the raw { tool, args, complete, error, value, startedAt, finishedAt } of every call to the report; classification
     is Node's job (decodeResult, classify, makeRecord).
+
+A dry run is never executed here: Node reports a dry-run plan and launches nothing, and this script refuses any plan that does
+not say dryRun false.
 
 Run it in the editor, not the pythonscript commandlet: execute_tool returns a pending result and Fab completes it on later
 game-thread ticks, so the calls are issued and polled from a Slate post-tick callback, one at a time, each with its own timeout.
 When the last call resolves the script writes the report and quits the editor:
   UnrealEditor.exe Project.uproject -ExecCmds="py <absolute path to this file>" -RenderOffScreen -unattended -nosplash -nosound -nopause
-fab_probe.mjs does this for the native probe. The project needs the PythonScriptPlugin, EditorScriptingUtilities and
-ToolsetRegistry plugins (ToolsetRegistry is experimental and off by default; Fab registers its toolset only where it is on) and
-Fab (on by default).
+fab_probe.mjs and fab_driver.mjs do this. The project needs the PythonScriptPlugin and ToolsetRegistry plugins (both off by
+default; Fab registers its toolset only where ToolsetRegistry is on) and Fab (on by default).
+
+The report is always written and, unless the editor must stay open, the editor always quits: on a refused or unreadable plan, on
+any exception, and after the last call. The one exception: once an InstallFabListing call has been issued the editor stays open
+after the report is written, because the call only hands a download to the editor and quitting would abort it. The report then
+says editorStaysOpen true and the log says so; reading back what landed, and closing the editor, is the caller's job.
 
 Environment:
   FAB_DRIVER_PLAN    path of the plan JSON (required)
   FAB_DRIVER_REPORT  path of the report JSON (default: <project>/Saved/fab-driver-report.json)
   FAB_DRIVER_CALL_TIMEOUT  seconds one call may stay incomplete (default 60); a timed-out call is recorded with complete false
-  FAB_DRIVER_KEEP_OPEN     1 to leave the editor running afterwards
+  FAB_DRIVER_KEEP_OPEN     1 to leave the editor running afterwards in every case
 
 A call step may carry cursorFrom: the index of an earlier step whose decoded nextCursor becomes this step's cursor argument.
 When that step returned no nextCursor the call is not sent (sending it without a cursor would silently repeat the first page)
@@ -52,7 +61,7 @@ report = {
     "toolset": TOOLSET,
     "calls": [],
 }
-state = {"t": 0.0, "phase": "settle", "step": 0, "pending": None, "issued_at": 0.0, "handle": None}
+state = {"t": 0.0, "phase": "settle", "step": 0, "pending": None, "issued_at": 0.0, "handle": None, "install_issued": False}
 plan = {}
 
 
@@ -84,26 +93,34 @@ def refusal(loaded):
     calls = loaded.get("calls")
     if not isinstance(calls, list) or not calls:
         return "the plan has no calls"
+    for i, call in enumerate(calls):
+        if not isinstance(call, dict):
+            return "call %d is not an object" % i
     if validation.get("digest") != plan_digest(calls):
         return "the plan's calls do not match its validation digest"
     allowed = loaded.get("allowedTools")
-    if not isinstance(allowed, list) or not allowed:
+    if not isinstance(allowed, list) or not allowed or not all(isinstance(t, str) for t in allowed):
         return "the plan has no allowedTools"
     for i, call in enumerate(calls):
         tool = call.get("tool")
-        if tool not in allowed:
-            return "call %d: %s is not in allowedTools" % (i, tool)
+        if not isinstance(tool, str) or tool not in allowed:
+            return "call %d: %r is not in allowedTools" % (i, tool)
+        if not isinstance(call.get("input"), str):
+            return "call %d: input is not a string" % i
         try:
-            args = json.loads(call.get("input"))
-        except (TypeError, ValueError):
+            args = json.loads(call["input"])
+        except ValueError:
             return "call %d: input is not JSON" % i
-        if args != call.get("args"):
+        if not isinstance(args, dict) or not isinstance(call.get("args"), dict):
+            return "call %d: arguments are not a JSON object" % i
+        if args != call["args"]:
             return "call %d: input and args differ" % i
         if tool == "InstallFabListing" and not (args.get("listingId") and args.get("assetFormat")):
             return "call %d: InstallFabListing needs an explicit listingId and assetFormat" % i
+        index = call.get("index")
+        if not isinstance(index, int) or isinstance(index, bool) or index != i:
+            return "call %d: index is %r, expected %d" % (i, index, i)
         source = call.get("cursorFrom")
-        if call.get("index") != i:
-            return "call %d: index is %r, expected %d" % (i, call.get("index"), i)
         if source is not None and not (isinstance(source, int) and not isinstance(source, bool) and 0 <= source < i):
             return "call %d: cursorFrom must name an earlier call" % i
     return None
@@ -144,6 +161,9 @@ def issue(call):
             return
         args["cursor"] = cursor
     entry["startedAt"] = now()
+    if call["tool"] == "InstallFabListing":
+        # Set before the call: from here a download may have been handed to the editor, so it must not quit.
+        state["install_issued"] = True
     state["pending"] = (entry, unreal.ToolsetRegistry.execute_tool(TOOLSET, call["tool"], json.dumps(args)))
     state["issued_at"] = state["t"]
 
@@ -169,17 +189,29 @@ def poll():
 
 
 def finish():
+    """Write the report and, unless the editor must stay open, quit it. Runs once; the quit happens even if the write fails."""
+    if state["phase"] == "done":
+        return
     state["phase"] = "done"
-    report["finishedAt"] = now()
-    path = report_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
-    unreal.log("[fab_driver] wrote " + path)
-    if state["handle"] is not None:
-        unreal.unregister_slate_post_tick_callback(state["handle"])
-    if os.environ.get("FAB_DRIVER_KEEP_OPEN") != "1":
-        unreal.SystemLibrary.execute_console_command(None, "QUIT_EDITOR")
+    keep_open = os.environ.get("FAB_DRIVER_KEEP_OPEN") == "1" or state["install_issued"]
+    report["editorStaysOpen"] = bool(keep_open)
+    try:
+        if state["handle"] is not None:
+            unreal.unregister_slate_post_tick_callback(state["handle"])
+            state["handle"] = None
+        report["finishedAt"] = now()
+        path = report_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+        unreal.log("[fab_driver] wrote " + path)
+    except Exception:
+        unreal.log_error("[fab_driver] could not write the report: " + traceback.format_exc()[-1500:])
+    finally:
+        if state["install_issued"]:
+            unreal.log("[fab_driver] the editor stays open: InstallFabListing handed a download to it, and quitting would abort it")
+        if not keep_open:
+            unreal.SystemLibrary.execute_console_command(None, "QUIT_EDITOR")
 
 
 def tick(dt):
@@ -237,4 +269,12 @@ def main():
     unreal.log("[fab_driver] tick callback registered for %d calls" % len(plan["calls"]))
 
 
-main()
+def run():
+    """main(), with any exception recorded and the report written, so no failure leaves the editor running without a report."""
+    try:
+        main()
+    except Exception:
+        report["error"] = traceback.format_exc()[-1500:]
+        finish()
+
+run()

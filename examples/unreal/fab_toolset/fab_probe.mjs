@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PROJECT, buildProbePlan, buildReceipt, launchArgs, leakedSellerText, probeRequests, projectFile } from './fab-probe-checks.mjs';
+import { machineTermsIn } from './receipt-sanitize.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -96,7 +97,7 @@ const receipt = buildReceipt({
 });
 const out = JSON.stringify(receipt, null, 2) + '\n';
 const leaked = report ? leakedSellerText(out, report) : [];
-const machine = [homedir(), userInfo().username, hostname()].filter((t) => t && t.length > 2 && out.toLowerCase().includes(t.toLowerCase()));
+const machine = machineTermsIn(out, [homedir(), userInfo().username, hostname()]);
 if (leaked.length || machine.length) {
   console.error(`receipt NOT written: it would carry ${leaked.length} seller-written strings and ${machine.length} machine-specific terms`);
   process.exit(1);

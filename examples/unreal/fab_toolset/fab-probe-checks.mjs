@@ -1,17 +1,15 @@
-// Pure parts of fab_probe.mjs and the Node side of fab_driver.py: the probe allowlist, the plan document the Python driver
-// executes (with its validation stamp), the editor launch arguments, the cursor-chain check and the receipt builder that keeps
-// seller-written text, cursors and machine paths out of the committed receipt. No Unreal, no file system, no network.
-import { createHash } from 'node:crypto';
-import { TOOLSET, TOOL_NAMES, makeRecord, planCalls, resolveTool, summarizeSearchPage, validateCall } from './fab-driver-checks.mjs';
+// Pure parts of fab_probe.mjs: the probe allowlist, the scratch project, the cursor-chain check and the receipt builder that keeps
+// seller-written text, cursors and machine paths out of the committed receipt. The plan document, its digest and the launch
+// arguments are fab-driver-plan.mjs (shared with fab_driver.mjs) and are re-exported here. No Unreal, no file system, no network.
+import { TOOLSET, TOOL_NAMES, makeRecord, resolveTool, summarizeSearchPage, validateCall } from './fab-driver-checks.mjs';
+import { buildStampedPlan, decodedValue } from './fab-driver-plan.mjs';
 import { pluginEntry } from '../native-build.mjs';
-import { sanitize } from './build_matrix/fab-build-matrix-checks.mjs';
+import { ascii, sanitize } from './receipt-sanitize.mjs';
+
+export { PLAN_SCHEMA, REPORT_SCHEMA, VALIDATED_BY, decodedValue, launchArgs, planDigest } from './fab-driver-plan.mjs';
 
 export const PROJECT = 'FabProbe';
-export const PLAN_SCHEMA = 'agent-unreal-fab-driver-plan@1';
-export const REPORT_SCHEMA = 'agent-unreal-fab-driver-report@1';
 export const RECEIPT_SCHEMA = 'agent-unreal-fab-toolset-probe@1';
-/** The stamp fab_driver.py looks for; it refuses a plan without it. */
-export const VALIDATED_BY = 'fab-driver-checks.mjs#planCalls';
 
 /**
  * The plugins the scratch project enables. Fab is enabled by default (Fab.uplugin EnabledByDefault) and listed anyway, so the
@@ -26,9 +24,6 @@ export const PLUGINS = Object.freeze(['PythonScriptPlugin', 'EditorScriptingUtil
  */
 export const PROBE_ALLOWLIST = Object.freeze(['SearchFabListings']);
 
-/** The tools a cursor can chain between: the paged ones. */
-const PAGED = new Set(['SearchFabListings', 'SearchFabSellers', 'SearchFabMyLibrary']);
-
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The two probe requests: page 1, and page 2 with the same arguments and the cursor taken from page 1 when the driver runs it. */
@@ -37,76 +32,14 @@ export function probeRequests({ keywords = 'rock', count = 3 } = {}) {
   return [{ tool: 'SearchFabListings', args }, { tool: 'SearchFabListings', args: { ...args }, cursorFrom: 0 }];
 }
 
-/** The digest both sides compute over the executable calls: JSON of [tool, input, cursorFrom] per call. */
-export function planDigest(calls) {
-  const canonical = JSON.stringify(calls.map((c) => [c.tool, c.input, c.cursorFrom ?? null]));
-  return createHash('sha256').update(canonical, 'utf8').digest('hex');
-}
-
-/**
- * The plan document fab_driver.py executes. Every request must name an allowlisted tool (aliases resolve first, so
- * "fab_sign_in" is refused like "FabSignIn"); the rest goes through planCalls with dryRun false. A request may carry
- * cursorFrom: the index of an earlier call of the same paged tool whose nextCursor the driver passes as this call's cursor.
- * Returns { ok, refused, plan }; plan is null unless ok, so a refused request can never reach the editor.
- */
+/** The probe's plan document: buildStampedPlan with the probe allowlist. { ok, refused, plan }; plan is null unless ok. */
 export function buildProbePlan(requests, { allowlist = PROBE_ALLOWLIST } = {}) {
-  const refused = [];
-  if (!Array.isArray(requests) || requests.length === 0) return { ok: false, refused: [{ index: null, errors: ['requests must be a non-empty array'] }], plan: null };
-  requests.forEach((r, index) => {
-    const resolved = resolveTool(isObject(r) ? r.tool : undefined);
-    if (!resolved) return;
-    if (!allowlist.includes(resolved.name)) refused.push({ index, requested: r.tool, errors: [`${resolved.name} is not on the probe allowlist (${allowlist.join(', ')})`] });
-    if (r.cursorFrom !== undefined) {
-      const from = r.cursorFrom;
-      const prev = Number.isInteger(from) && from >= 0 && from < index ? resolveTool(requests[from]?.tool) : null;
-      if (!prev) refused.push({ index, requested: r.tool, errors: [`cursorFrom must name an earlier request, not ${JSON.stringify(from)}`] });
-      else if (prev.name !== resolved.name || !PAGED.has(resolved.name)) refused.push({ index, requested: r.tool, errors: [`cursorFrom must name an earlier ${resolved.name} call of a paged tool`] });
-      if (isObject(r.args) && Object.prototype.hasOwnProperty.call(r.args, 'cursor')) refused.push({ index, requested: r.tool, errors: ['a request with cursorFrom must not also pass cursor'] });
-    }
-  });
-  const planned = planCalls(requests.map((r) => (isObject(r) ? { tool: r.tool, args: r.args } : r)), { dryRun: false });
-  refused.push(...planned.refused);
-  // planCalls with dryRun false puts every valid request in calls; anything else (wouldInstall, suppressed) means a dry run slipped in.
-  if (planned.dryRun !== false || planned.wouldInstall.length || planned.suppressed.length) refused.push({ index: null, errors: ['the plan is not an executing plan'] });
-  if (refused.length) return { ok: false, refused, plan: null };
-  const calls = planned.calls.map((c) => {
-    const step = { index: c.index, tool: c.tool, args: c.args, input: c.input };
-    if (requests[c.index].cursorFrom !== undefined) step.cursorFrom = requests[c.index].cursorFrom;
-    return step;
-  });
-  return {
-    ok: true,
-    refused: [],
-    plan: {
-      schema: PLAN_SCHEMA, toolset: TOOLSET, dryRun: false, allowedTools: [...allowlist], calls,
-      validation: { by: VALIDATED_BY, ok: true, refused: 0, digest: planDigest(calls) },
-    },
-  };
-}
-
-/**
- * The editor launch: the editor (not the pythonscript commandlet), so the driver's Slate post-tick callback sees the tool results
- * complete on later game-thread ticks. -ExecCmds splits its value on commas and the "py" command on spaces, so the script path
- * may contain neither.
- */
-export function launchArgs({ uproject, script, log }) {
-  const forward = String(script).replace(/\\/g, '/');
-  if (/[\s,]/.test(forward)) throw new Error(`the driver path may not contain spaces or commas (-ExecCmds would split it): ${forward}`);
-  return [uproject, `-ExecCmds=py ${forward}`, `-abslog=${log}`, '-RenderOffScreen', '-unattended', '-nosplash', '-nosound', '-nopause', '-notraceserver'];
+  return buildStampedPlan(requests, { allowlist, label: 'probe' });
 }
 
 /** The scratch project's .uproject: no modules (nothing to compile) and the probe plugins enabled. */
 export function projectFile(plugins = PLUGINS) {
   return { FileVersion: 3, EngineAssociation: '5.8', Category: '', Description: '', Modules: [], Plugins: plugins.map(pluginEntry) };
-}
-
-/** The tool's decoded JSON value from a raw Python result (value -> returnValue), or null. */
-export function decodedValue(raw) {
-  try {
-    const outer = JSON.parse(raw?.value);
-    const inner = JSON.parse(outer?.returnValue);
-    return isObject(inner) ? inner : null;
-  } catch { return null; }
 }
 
 /** A cursor reduced to whether it was there and how long it was; never its value. */
@@ -149,8 +82,6 @@ export function runtimeTools(schemaToolNames) {
   return { reported: names, resolved, sameSix };
 }
 
-const ascii = (s) => String(s).replace(/[^\x20-\x7e]/g, '?');
-
 /** One call for the receipt: state from makeRecord, structure from summarizeSearchPage, never the page itself. */
 export function receiptCall(raw, { replacements = [] } = {}) {
   if (raw?.skipped) {
@@ -192,9 +123,12 @@ export function judgeProbe({ report, calls, chain, tools }) {
   }
   if (calls[0] && calls[0].page && !calls[0].page.hasNextCursor) reasons.push('page 1 returned no nextCursor');
   if (!chain.length || !chain.every((l) => l.matches)) reasons.push('page 2 did not use page 1\'s nextCursor');
-  // A cursor the engine ignored would return page 1 again: the chain proves the cursor was sent, this that it moved the page.
-  const ids1 = calls[0]?.page?.listingIds, ids2 = calls[1]?.page?.listingIds;
-  if (ids1?.length && ids2?.length && JSON.stringify(ids1) === JSON.stringify(ids2)) reasons.push('page 2 repeated page 1\'s listings');
+  // A cursor the engine ignored would return page 1 again: the chain proves the cursor was sent, this that it moved the page. Page 2
+  // must hold at least one listing, and none of page 1's.
+  const page2 = calls[1]?.page;
+  if (calls[1] && !(page2 && page2.resultCount >= 1)) reasons.push('page 2 returned no listings');
+  const shared = overlap(calls[0]?.page?.listingIds, page2?.listingIds);
+  if (shared.length) reasons.push(`page 2 repeated ${shared.length} of page 1's listings`);
   return { pass: reasons.length === 0, reasons };
 }
 
@@ -244,22 +178,38 @@ export function buildReceipt({ report, meta = {}, replacements = [] }) {
 }
 
 /**
- * Every seller-written string in the raw report's pages (titles, seller names, descriptions, urls): what the receipt must not
- * contain. A string equal to one of the probe's own argument values (a title that is just the keyword) is the probe's text, not
- * the seller's, and is left out. The runner checks the written receipt against the rest.
+ * The fields that carry seller-written or Fab page text: every string field FabToolsetJson.cpp writes from listing, seller, file
+ * or page data (titles, seller names, descriptions, category names, file names, links), plus tags should a page carry them. Ids,
+ * statuses, formats and the engine's own fixed messages are not seller text.
  */
-export function sellerStrings(report) {
+export const SELLER_TEXT_KEYS = Object.freeze(['title', 'seller', 'sellerName', 'description', 'category', 'fileName', 'tags', 'fabUrl', 'url', 'thumbnailUrl', 'profileUrl']);
+
+/**
+ * Every string of 3 or more characters under a SELLER_TEXT_KEYS field anywhere in `values` (decoded tool results), except those
+ * equal (ignoring case) to a string in `exclude`: the caller's own text, such as a search keyword a title happens to equal.
+ */
+export function sellerTextIn(values, { exclude = [] } = {}) {
+  const keys = new Set(SELLER_TEXT_KEYS);
+  const skip = new Set(exclude.filter((v) => typeof v === 'string').map((v) => v.toLowerCase()));
   const out = new Set();
-  const keys = new Set(['title', 'seller', 'sellerName', 'description', 'fabUrl', 'url', 'thumbnailUrl']);
-  const calls = Array.isArray(report?.calls) ? report.calls : [];
-  const own = new Set(calls.flatMap((c) => Object.values(isObject(c.args) ? c.args : {})).filter((v) => typeof v === 'string').map((v) => v.toLowerCase()));
   const walk = (v, key) => {
-    if (typeof v === 'string') { if (keys.has(key) && v.length >= 3 && !own.has(v.toLowerCase())) out.add(v); return; }
+    if (typeof v === 'string') { if (keys.has(key) && v.length >= 3 && !skip.has(v.toLowerCase())) out.add(v); return; }
     if (Array.isArray(v)) { for (const x of v) walk(x, key); return; }
     if (isObject(v)) for (const [k, x] of Object.entries(v)) walk(x, k);
   };
-  for (const c of calls) walk(decodedValue(c), null);
+  for (const v of values ?? []) walk(v, null);
   return [...out];
+}
+
+/**
+ * Every seller-written string in the raw report's pages: what the probe receipt must not contain. A string equal to one of the
+ * probe's own argument values (a title that is just the keyword) is the probe's text, not the seller's, and is left out. The
+ * runner checks the written receipt against the rest.
+ */
+export function sellerStrings(report) {
+  const calls = Array.isArray(report?.calls) ? report.calls : [];
+  const own = calls.flatMap((c) => Object.values(isObject(c.args) ? c.args : {}));
+  return sellerTextIn(calls.map((c) => decodedValue(c)), { exclude: own });
 }
 
 /** The seller strings that appear in the receipt text (case-insensitive); empty when it is clean. */

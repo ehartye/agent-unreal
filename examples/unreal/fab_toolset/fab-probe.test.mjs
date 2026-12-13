@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_NAMES, TOOLSET } from './fab-driver-checks.mjs';
-import { IDS, SELLER_TEXT, listingsPage, wrap } from './fab-driver-fixtures.mjs';
+import { IDS, SELLER_TEXT, installChooseFile, listingsPage, sellersPage, wrap } from './fab-driver-fixtures.mjs';
 import {
   PLUGINS, PROBE_ALLOWLIST, VALIDATED_BY, buildProbePlan, buildReceipt, cursorChain, launchArgs, leakedSellerText, planDigest,
-  probeRequests, projectFile, receiptCall, redactArgs, runtimeTools,
+  probeRequests, projectFile, receiptCall, redactArgs, runtimeTools, sellerStrings, sellerTextIn,
 } from './fab-probe-checks.mjs';
 
 const CURSOR = 'synthetic-cursor-0123456789';
@@ -150,9 +150,24 @@ test('the receipt passes AC2 on a good report, carries no seller text or cursor,
   fails((r) => { r.calls[1].args.cursor = 'x'; }, /nextCursor/);
   fails((r) => { r.calls[1].error = 'Fab is not responding correctly. Try again shortly.'; }, /server-error/);
   fails((r) => { r.calls.pop(); }, /expected 2/);
-  fails((r) => { r.calls[1].value = r.calls[0].value; }, /repeated page 1/);
+  fails((r) => { r.calls[1].value = r.calls[0].value; }, /repeated 3 of page 1's listings/);
+  // Page 2 must hold at least one listing and share none with page 1, even when the cursor chain holds.
+  fails((r) => { r.calls[1].value = wrap({ query: 'rock', results: [] }); }, /page 2 returned no listings/);
+  fails((r) => { r.calls[1].value = wrap({ query: 'rock', results: [{ listingId: IDS.listing, listingType: '3d-model' }, { listingId: '00000000-0000-0000-0000-000000000009' }] }); },
+    /repeated 1 of page 1's listings/);
   fails((r) => { r.refused = 'the plan is a dry run'; }, /refused/);
   assert.equal(buildReceipt({ report: undefined }).ac2.pass, false);
+});
+
+test('seller text covers seller pages, file names and links, and leaves out ids, statuses and the caller\'s own text', () => {
+  const found = sellerTextIn([sellersPage(), installChooseFile(), listingsPage()]);
+  for (const t of ['Synthetic Seller', 'https://www.fab.com/sellers/Synthetic', 'synthetic_low.fbx', 'synthetic_high.fbx', 'Synthetic listing one', 'synthetic-category']) {
+    assert.ok(found.includes(t), t);
+  }
+  for (const t of [IDS.seller, IDS.listing, 'trader', 'choose-file', 'fbx']) assert.ok(!found.includes(t), t);
+  assert.ok(!sellerTextIn([sellersPage()], { exclude: ['synthetic seller'] }).includes('Synthetic Seller'));
+  const report = { calls: [{ index: 0, tool: 'SearchFabSellers', args: { sellerName: 'Synthetic' }, complete: true, error: '', value: wrap(sellersPage()) }] };
+  assert.deepEqual(sellerStrings(report).sort(), ['Synthetic Seller', 'https://www.fab.com/sellers/Synthetic'].sort());
 });
 
 test('the committed receipt shows AC2: registered, six runtime tools, two chained searches, sanitised and ASCII', () => {
