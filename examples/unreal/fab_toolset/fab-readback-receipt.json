@@ -5,6 +5,7 @@
   "entryPoint": "examples/unreal/fab_toolset/fab_readback.mjs",
   "engine": {
     "buildVersion": "5.8.3 (CL 58210709)",
+    "buildVersionNote": "Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist is the same, so it is one build",
     "reportedBySetupEditor": "5.8.4-58210709+++UE5+Release-5.8",
     "reportedByReadbackEditor": "5.8.4-58210709+++UE5+Release-5.8",
     "distribution": "installed Launcher binary engine"
@@ -42,7 +43,7 @@
       "exit": 0,
       "timedOut": false,
       "launched": true,
-      "seconds": 17
+      "seconds": 20
     },
     "created": [
       {
@@ -128,6 +129,8 @@
         "Material": 1,
         "StaticMesh": 1
       },
+      "factsRead": true,
+      "factsNotReadReason": null,
       "meshes": [
         {
           "fieldsPresent": [
@@ -241,6 +244,29 @@
     "ledger": {
       "action": "created",
       "entries": 1,
+      "fields": [
+        "listingId",
+        "assetFormat",
+        "fabUrl",
+        "title",
+        "seller",
+        "sellerId",
+        "listingType",
+        "licenses",
+        "entitledLicenses",
+        "aiTrainingForbidden",
+        "aiGenerated",
+        "engineVersion",
+        "distributionMethod",
+        "kind",
+        "firstInstalledAt",
+        "lastInstalledAt",
+        "installState",
+        "readbackState",
+        "landedPaths",
+        "absent",
+        "sources"
+      ],
       "readbackState": "landed",
       "landedPaths": [
         "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape",
@@ -250,6 +276,8 @@
       "installState": "install-started",
       "aiTrainingForbidden": true,
       "aiGenerated": false,
+      "licensesSource": "GetFabListingDetails",
+      "entitledLicenses": null,
       "fabUrlKeptExactly": true,
       "sources": {
         "fabUrl": "GetFabListingDetails",
@@ -264,6 +292,7 @@
       "absent": [
         "distributionMethod",
         "engineVersion",
+        "entitledLicenses",
         "sellerId"
       ]
     }
@@ -272,6 +301,19 @@
     "exitCode": 0,
     "ledgerAction": "unchanged",
     "ledgerByteIdentical": true
+  },
+  "rereadIntoSameLedger": {
+    "how": "the same install with a snapshot of now as --before (nothing landed since), into the ledger that holds the landed entry",
+    "exitCode": 1,
+    "readbackState": "nothing-landed",
+    "ledgerAction": "unchanged",
+    "ledgerByteIdentical": true,
+    "entryReadbackState": "landed",
+    "entryLandedPaths": [
+      "/Game/Fab/ReadbackRehearsal/MI_RehearsalShape",
+      "/Game/Fab/ReadbackRehearsal/M_RehearsalShape",
+      "/Game/Fab/ReadbackRehearsal/SM_RehearsalCube"
+    ]
   },
   "nothingLanded": {
     "how": "a snapshot of now as --before, so before equals after",
@@ -303,6 +345,8 @@
         "removed": 0
       },
       "classes": null,
+      "factsRead": false,
+      "factsNotReadReason": "no landed content package to describe",
       "meshes": null,
       "materials": null,
       "problems": {
@@ -313,11 +357,36 @@
     "ledger": {
       "action": "created",
       "entries": 1,
+      "fields": [
+        "listingId",
+        "assetFormat",
+        "fabUrl",
+        "title",
+        "seller",
+        "sellerId",
+        "listingType",
+        "licenses",
+        "entitledLicenses",
+        "aiTrainingForbidden",
+        "aiGenerated",
+        "engineVersion",
+        "distributionMethod",
+        "kind",
+        "firstInstalledAt",
+        "lastInstalledAt",
+        "installState",
+        "readbackState",
+        "landedPaths",
+        "absent",
+        "sources"
+      ],
       "readbackState": "nothing-landed",
       "landedPaths": [],
       "installState": "install-started",
       "aiTrainingForbidden": true,
       "aiGenerated": false,
+      "licensesSource": "GetFabListingDetails",
+      "entitledLicenses": null,
       "fabUrlKeptExactly": true,
       "sources": {
         "fabUrl": "GetFabListingDetails",
@@ -332,6 +401,7 @@
       "absent": [
         "distributionMethod",
         "engineVersion",
+        "entitledLicenses",
         "sellerId"
       ]
     }

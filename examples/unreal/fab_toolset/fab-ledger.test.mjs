@@ -57,7 +57,8 @@ const searchRecord = (item = {}) => makeRecord({
   finishedAt: T1,
 });
 
-// search_fab_my_library item (FTJ:1082-1150): licenses are slug strings (FTJ:1109, FCP:747-757); owned always true.
+// search_fab_my_library item (FTJ:1082-1150): licenses are the slugs of the user's entitlement, not the listing's offer (FTJ:1109,
+// FCP:747-756); owned always true.
 const libraryRecord = (item = {}) => makeRecord({
   tool: 'SearchFabMyLibrary',
   args: {},
@@ -233,12 +234,57 @@ test('merge across installs ranks listing sources: a later library or search rec
   const [r] = upsertEntry(kept.ledger, newerDetails).ledger.entries;
   assert.equal(r.title, 'Renamed title');
   assert.equal(r.aiTrainingForbidden, false);
-  // A newer read-back replaces the older one, landed paths included, even when it found less.
+  // A newer read-back that found nothing never clears what an earlier one saw land.
   const later = buildEntry({ installRecord: installRecord({ finishedAt: T3 }), readback: readback([], 'not-inventoried') });
   const landed = buildEntry({ installRecord: installRecord({ finishedAt: T1 }), readback: readback(['/Game/Fab/A']) });
   const [rb] = upsertEntry(upsertEntry(emptyLedger(), landed).ledger, later).ledger.entries;
-  assert.equal(rb.readbackState, 'not-inventoried');
-  assert.deepEqual(rb.landedPaths, []);
+  assert.equal(rb.readbackState, 'landed');
+  assert.deepEqual(rb.landedPaths, ['/Game/Fab/A']);
+  assert.equal(rb.lastInstalledAt, T3);
+});
+
+test('read-back merge: a read-back that found nothing never clears landed paths, in any order, and the result depends only on the entries merged', () => {
+  const merge = (...entries) => entries.reduce((ledger, e) => upsertEntry(ledger, e).ledger, emptyLedger());
+  const text = (...entries) => serializeLedger(merge(...entries));
+  // Same install, read twice (equal lastInstalledAt): landed, then nothing-landed (or not-inventoried), and the other way round.
+  const landed = buildEntry({ installRecord: installRecord(), readback: readback(['/Game/Fab/A/SM_A', '/Game/Fab/A/M_A']) });
+  for (const state of ['nothing-landed', 'not-inventoried']) {
+    const nothing = buildEntry({ installRecord: installRecord(), readback: readback([], state) });
+    assert.equal(text(landed, nothing), text(nothing, landed), state);
+    const [e] = merge(landed, nothing).entries;
+    assert.deepEqual([e.readbackState, e.landedPaths], ['landed', ['/Game/Fab/A/M_A', '/Game/Fab/A/SM_A']], state);
+    assert.equal(upsertEntry(merge(landed), nothing).action, 'unchanged', `${state} after landed changes nothing`);
+    assert.equal(upsertEntry(merge(nothing), landed).action, 'updated', `landed after ${state} is recorded`);
+  }
+  // Three installs: landed (T1), nothing-landed (T2), no read-back (T3); every order gives one entry.
+  const a = buildEntry({ installRecord: installRecord({ finishedAt: T1 }), readback: readback(['/Game/Fab/A/SM_A']) });
+  const b = buildEntry({ installRecord: installRecord({ finishedAt: T2 }), readback: readback([], 'nothing-landed') });
+  const c = buildEntry({ installRecord: installRecord({ finishedAt: T3, running: true }) });
+  const orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]];
+  const texts = new Set(orders.map((o) => text(...o)));
+  assert.equal(texts.size, 1, 'every order gives the same file');
+  const [e] = merge(a, b, c).entries;
+  assert.deepEqual([e.readbackState, e.landedPaths, e.installState, e.firstInstalledAt, e.lastInstalledAt],
+    ['landed', ['/Game/Fab/A/SM_A'], 'already-in-progress', T1, T3]);
+  // Two landed read-backs of different paths keep both; nothing-landed outranks not-inventoried; idempotent.
+  const other = buildEntry({ installRecord: installRecord({ finishedAt: T2 }), readback: readback(['/Game/Fab/B/SM_B']) });
+  assert.deepEqual(merge(a, other).entries[0].landedPaths, ['/Game/Fab/A/SM_A', '/Game/Fab/B/SM_B']);
+  const ni = buildEntry({ installRecord: installRecord({ finishedAt: T1 }), readback: readback([], 'not-inventoried') });
+  assert.equal(merge(ni, b).entries[0].readbackState, 'nothing-landed');
+  assert.equal(merge(b, ni).entries[0].readbackState, 'nothing-landed');
+  assert.equal(upsertEntry(merge(a, b, c), b).action, 'unchanged');
+});
+
+test('a same-install re-read through recordInstall: nothing-landed after landed leaves the file byte-identical', (t) => {
+  const dir = tempDir(t);
+  const ledgerPath = join(dir, LEDGER_FILE_NAME);
+  const base = { ledgerPath, installRecord: installRecord(), records: [detailsRecord()] };
+  assert.equal(recordInstall({ ...base, readback: readback(['/Game/Fab/A/SM_A']) }).action, 'created');
+  const bytes = readFileSync(ledgerPath);
+  const out = recordInstall({ ...base, readback: readback([], 'nothing-landed') });
+  assert.equal(out.action, 'unchanged');
+  assert.deepEqual([out.entry.readbackState, out.entry.landedPaths], ['landed', ['/Game/Fab/A/SM_A']]);
+  assert.deepEqual(readFileSync(ledgerPath), bytes);
 });
 
 test('fabUrl round-trips byte-exact: non-ASCII, query string, percent-escapes and fragment, never folded or rebuilt', (t) => {
@@ -278,19 +324,34 @@ test('NoAI flags: true and false are kept as sent by GetFabListingDetails; absen
   assert.equal(buildEntry({ installRecord: installRecord(), records: [detailsRecord({ aiTrainingForbidden: 'false' })] }).aiTrainingForbidden, null);
 });
 
-test('licences keep the shape each tool returns, with the tool named', () => {
-  const fromDetails = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord()] }).licenses;
-  assert.deepEqual(fromDetails, { source: 'GetFabListingDetails', value: [{ name: 'Personal', licenseId: 'lic-personal', free: false, price: { amount: 9.99, currency: 'USD' } }] });
-  // Details omits licenses when there are none (FTJ:234-237): the library's slugs are next.
-  const fromLibrary = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord({ licenses: undefined })] }).licenses;
-  assert.deepEqual(fromLibrary, { source: 'SearchFabMyLibrary', value: ['personal', 'professional'] });
-  const fromSearch = buildEntry({ installRecord: installRecord(), records: [searchRecord()] }).licenses;
-  assert.deepEqual(fromSearch, { source: 'SearchFabListings', value: [{ name: 'Personal', licenseId: 'lic-personal' }, { name: 'Professional', licenseId: 'lic-pro' }] });
+test('licences: offered licences (details, then search) in licenses; the library\'s entitlement slugs only in entitledLicenses', () => {
+  const all = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord()] });
+  assert.deepEqual(all.licenses, { source: 'GetFabListingDetails', value: [{ name: 'Personal', licenseId: 'lic-personal', free: false, price: { amount: 9.99, currency: 'USD' } }] });
+  assert.deepEqual(all.entitledLicenses, { source: 'SearchFabMyLibrary', value: ['personal', 'professional'] });
+  assert.deepEqual([all.sources.licenses, all.sources.entitledLicenses], ['GetFabListingDetails', 'SearchFabMyLibrary']);
+  // Details omits licenses when there are none (FTJ:234-237): search's offer is next, never the library's entitlement.
+  const noDetails = buildEntry({ installRecord: installRecord(), records: [searchRecord(), libraryRecord(), detailsRecord({ licenses: undefined })] });
+  assert.deepEqual(noDetails.licenses, { source: 'SearchFabListings', value: [{ name: 'Personal', licenseId: 'lic-personal' }, { name: 'Professional', licenseId: 'lic-pro' }] });
+  assert.deepEqual(noDetails.entitledLicenses.value, ['personal', 'professional']);
+  // Only a library record: what the user holds is known, what the listing offers is not.
+  const libraryOnly = buildEntry({ installRecord: installRecord(), records: [libraryRecord()] });
+  assert.deepEqual([libraryOnly.licenses, libraryOnly.entitledLicenses], [null, { source: 'SearchFabMyLibrary', value: ['personal', 'professional'] }]);
+  assert.ok(libraryOnly.absent.includes('licenses') && !libraryOnly.absent.includes('entitledLicenses'));
+  // No library record: entitledLicenses is null and absent, never inferred from the offer.
+  const noLibrary = buildEntry({ installRecord: installRecord(), records: [detailsRecord(), searchRecord()] });
+  assert.equal(noLibrary.entitledLicenses, null);
+  assert.ok(noLibrary.absent.includes('entitledLicenses') && !('entitledLicenses' in noLibrary.sources));
+  // The library sends no licenses key for an empty entitlement (FTJ:135-141): absent, not [].
+  assert.equal(buildEntry({ installRecord: installRecord(), records: [libraryRecord({ licenses: undefined })] }).entitledLicenses, null);
   // Round-trip through the file keeps each shape.
-  for (const lic of [fromDetails, fromLibrary, fromSearch]) {
-    const entry = buildEntry({ installRecord: installRecord(), records: [] });
-    const ledger = upsertEntry(emptyLedger(), { ...entry, licenses: lic, sources: { ...entry.sources, licenses: lic.source }, absent: entry.absent.filter((a) => a !== 'licenses') }).ledger;
-    assert.deepEqual(parseLedger(serializeLedger(ledger)).entries[0].licenses, lic);
+  const text = serializeLedger(upsertEntry(emptyLedger(), all).ledger);
+  assert.deepEqual([parseLedger(text).entries[0].licenses, parseLedger(text).entries[0].entitledLicenses], [all.licenses, all.entitledLicenses]);
+  // Merge: the newer entry's entitlement wins (an upgrade), the older one's stays when the newer has none.
+  const upgraded = buildEntry({ installRecord: installRecord({ finishedAt: T2 }), records: [libraryRecord({ licenses: ['professional'] })] });
+  const plain = buildEntry({ installRecord: installRecord({ finishedAt: T3 }) });
+  for (const order of [[all, upgraded, plain], [plain, upgraded, all], [upgraded, plain, all]]) {
+    const [m] = order.reduce((l, e) => upsertEntry(l, e).ledger, emptyLedger()).entries;
+    assert.deepEqual([m.entitledLicenses.value, m.licenses.source], [['professional'], 'GetFabListingDetails']);
   }
 });
 
@@ -319,7 +380,7 @@ test('field precedence: GetFabListingDetails > SearchFabMyLibrary > SearchFabLis
 
 test('absent names exactly the fields no tool reported, sorted', () => {
   const e = buildEntry({ installRecord: installRecord({ running: true }) });
-  assert.deepEqual(e.absent, ['aiGenerated', 'aiTrainingForbidden', 'fabUrl', 'kind', 'licenses', 'listingType', 'seller', 'sellerId']);
+  assert.deepEqual(e.absent, ['aiGenerated', 'aiTrainingForbidden', 'entitledLicenses', 'fabUrl', 'kind', 'licenses', 'listingType', 'seller', 'sellerId']);
   for (const f of e.absent) { assert.equal(e[f], null, f); assert.ok(!(f in e.sources), f); }
   assert.equal(e.installState, 'already-in-progress');
   assert.equal(e.readbackState, null);
@@ -358,8 +419,8 @@ test('buildEntry refuses anything but an InstallFabListing record that handed a 
   const noTime = makeRecord({ tool: 'InstallFabListing', args: { listingId: ID, assetFormat: 'unreal-engine' }, raw: pythonOk({ listingId: ID, assetFormat: 'unreal-engine', title: 't', status: 'handed-to-editor', kind: 'content', message: 'm' }) });
   assert.equal(noTime.state, 'install-started');
   const mismatch = makeRecord({ tool: 'InstallFabListing', args: { listingId: ID, assetFormat: 'glb' }, raw: pythonOk({ listingId: ID2, assetFormat: 'glb', title: 't', status: 'handed-to-editor', kind: 'content', message: 'm' }), finishedAt: T1 });
-  // classify never gives ok for an install (FTJ:891-894), but an ok record is accepted and kept as its state.
-  assert.equal(buildEntry({ installRecord: { ...installRecord(), state: 'ok' } }).installState, 'ok');
+  // classify never gives ok for an install (fab-driver-checks.mjs classify, FTJ:891-894): a record claiming it is refused.
+  assert.throws(() => buildEntry({ installRecord: { ...installRecord(), state: 'ok' } }), refusal('LEDGER_INPUT'));
   for (const [name, rec] of [['choose-file', chooseFile], ['error', failed], ['dry run', dry], ['malformed', weird], ['no finishedAt', noTime], ['result mismatch', mismatch], ['details record', detailsRecord()], ['not a record', null]]) {
     assert.throws(() => buildEntry({ installRecord: rec }), refusal('LEDGER_INPUT'), name);
   }
@@ -387,6 +448,10 @@ test('malformed ledgers are refused with a reason and left byte-identical; no te
     ['absent out of step', withEntry((e) => { e.absent = []; e.sellerId = null; delete e.sources.sellerId; }), /absent/],
     ['sources out of step', withEntry((e) => { delete e.sources.fabUrl; }), /sources\.fabUrl/],
     ['absolute landed path', withEntry((e) => { e.landedPaths = ['D:/Proj/Content/Fab/A']; }), /absolute/],
+    ['library slugs as offered licences', withEntry((e) => { e.licenses = { source: 'SearchFabMyLibrary', value: ['personal'] }; e.sources.licenses = 'SearchFabMyLibrary'; }), /licenses\.source/],
+    ['entitlement from details', withEntry((e) => { e.entitledLicenses = { source: 'GetFabListingDetails', value: ['personal'] }; e.sources.entitledLicenses = 'GetFabListingDetails'; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /entitledLicenses\.source/],
+    ['entitlement not slugs', withEntry((e) => { e.entitledLicenses = { source: 'SearchFabMyLibrary', value: [{ name: 'x' }] }; e.sources.entitledLicenses = 'SearchFabMyLibrary'; e.absent = e.absent.filter((a) => a !== 'entitledLicenses'); }), /slug strings/],
+    ['installState ok', withEntry((e) => { e.installState = 'ok'; }), /installState/],
     ['duplicate key', withEntry((e, l) => { l.entries.push(structuredClone(e)); }), /duplicate/],
   ];
   for (const [name, bytes, reason] of cases) {
@@ -418,26 +483,9 @@ test('a file that is not a ledger is never overwritten, and a directory is refus
   assert.deepEqual(strayTemps(dir), []);
 });
 
-test('survives regeneration: the default ledger is untouched when Saved/, Intermediate/, DerivedDataCache/ and Binaries/ are deleted', (t) => {
-  const project = join(tempDir(t), 'Game');
-  for (const d of ['Saved', 'Intermediate', 'Content', 'DerivedDataCache', 'Binaries']) {
-    mkdirSync(join(project, d), { recursive: true });
-    writeFileSync(join(project, d, 'placeholder.txt'), d);
-  }
-  const uproject = join(project, 'Game.uproject');
-  writeFileSync(uproject, '{ "FileVersion": 3 }\n');
-  const ledgerPath = defaultLedgerPath(uproject);
-  assert.equal(recordInstall({ ledgerPath, installRecord: installRecord(), records: [detailsRecord()], readback: readback(['/Game/Fab/A']) }).action, 'created');
-  const before = readFileSync(ledgerPath);
-  // What an engine or project-file regeneration deletes and recreates.
-  for (const d of ['Saved', 'Intermediate', 'DerivedDataCache', 'Binaries']) rmSync(join(project, d), { recursive: true, force: true });
-  assert.ok(existsSync(ledgerPath));
-  assert.deepEqual(readFileSync(ledgerPath), before);
-  assert.equal(readLedger(ledgerPath).ledger.entries.length, 1);
-  assert.equal(recordInstall({ ledgerPath, installRecord: installRecord({ assetFormat: 'glb', finishedAt: T2 }) }).action, 'created');
-  assert.equal(readLedger(ledgerPath).ledger.entries.length, 2);
-});
-
+// A clean of Saved/, Intermediate/, DerivedDataCache/ and Binaries/ leaves <Project>/FabLedger.json alone (it is not in them); a
+// regeneration that deletes the whole project (skills/unreal-import/references/unreal-import-regenerated-projects.md) takes the
+// default file with it, so such a project needs --ledger outside it.
 test('survives regeneration: a ledger at a caller-given path outside a project that is deleted and recreated still parses and upserts', (t) => {
   const root = tempDir(t);
   const project = join(root, 'Generated', 'BakeProject');

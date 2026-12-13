@@ -55,17 +55,18 @@ export function sanitizeFolderName(name) {
 const MAX_DISPLAY_TITLE = 120;
 const isLinebreak = (c) => (c >= 0x0a && c <= 0x0d) || c === 0x85 || c === 0x2028 || c === 0x2029;
 export function sanitizeDisplayTitle(title, fallback) {
+  // One loop over UTF-16 code units, as the engine's loop over TCHARs: each break ends the whole title, so a high surrogate at the
+  // last slot stops it there and nothing after it is appended.
+  const text = String(title ?? '');
   let clean = '';
-  for (const unit of String(title ?? '')) {
-    for (let i = 0; i < unit.length; i += 1) {
-      const code = unit.charCodeAt(i);
-      if (clean.length >= MAX_DISPLAY_TITLE) break;
-      const control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || isLinebreak(code);
-      const next = control ? ' ' : unit[i];
-      if (next === ' ' && clean.endsWith(' ')) continue;
-      if (clean.length === MAX_DISPLAY_TITLE - 1 && code >= 0xd800 && code <= 0xdbff) break;
-      clean += next;
-    }
+  for (let i = 0; i < text.length; i += 1) {
+    if (clean.length >= MAX_DISPLAY_TITLE) break;
+    const code = text.charCodeAt(i);
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || isLinebreak(code);
+    const next = control ? ' ' : text[i];
+    if (next === ' ' && clean.endsWith(' ')) continue;
+    if (clean.length === MAX_DISPLAY_TITLE - 1 && code >= 0xd800 && code <= 0xdbff) break;
+    clean += next;
   }
   clean = clean.trim();
   return clean === '' ? fallback : clean;
@@ -289,6 +290,16 @@ export function expectedRoots(installRecord) {
 
 // ---------- the read-back record
 
+/** Whether snapshot key `key` lies under the folder `root` (an exact, case-sensitive prefix match on whole segments). */
+export const underRoot = (key, root) => String(key).startsWith(`${root}/`);
+
+/**
+ * A /Game package name the editor can look up and load: segments without '.', '\', ':' or empty parts (fab_readback.py PACKAGE is
+ * the same pattern). The snapshot keys a file Content/A/My.Mesh.uasset as /Game/A/My.Mesh, which is a landed path but no package the
+ * engine loads ('.' is one of INVALID_LONGPACKAGE_CHARACTERS, Engine/Source/Runtime/Core/Public/UObject/NameTypes.h:197).
+ */
+export const DESCRIBABLE_PACKAGE = /^\/Game(\/[^/\\.:]+)+$/;
+
 const snapshotSummary = (s) => (s ? { takenAt: s.takenAt, files: Object.keys(s.files ?? {}).length } : null);
 const contentPaths = (paths) => paths.filter((p) => p.startsWith('/Game/'));
 /** The folders plugins are searched in; a .uplugin right in one of them has no plugin folder of its own. */
@@ -314,10 +325,14 @@ export const landedPath = (key) => {
  * Without a before snapshot only a generic import's /Game/Fab/<Name> is attributable (the folder is named after the result's
  * title); its files are reported as added, with a problem that says so. A plugin's folder is named after its .uplugin and the
  * shared Megascans, Materials and MetaHuman folders and an asset pack's folder are not named by the result: without a before
- * snapshot they are not-inventoried. editorFacts (fab_readback.py's report) fills classes, meshes and materials, after redactPaths
- * with `redact` ([[absolute path, placeholder], ...]).
+ * snapshot they are not-inventoried. With an exact root (a generic import, named after the result's title), a file under another
+ * /Game/Fab/<Name> folder is another install's: it is listed in added or changed with category fab-generic, gets a problem, and is
+ * never in landedPaths, with or without a before snapshot.
+ * editorFacts (fab_readback.py's report) fills classes, meshes and materials, after redactPaths with `redact` ([[absolute path,
+ * placeholder], ...]). factsRead is true only for a report that was neither refused nor ended by an exception; otherwise
+ * factsNotReadReason says why, `factsNotRead` when the caller gives one (--no-editor, an editor that did not start or timed out).
  */
-export function buildReadback({ installRecord, before = null, after = null, editorFacts = null, redact = [] } = {}) {
+export function buildReadback({ installRecord, before = null, after = null, editorFacts = null, factsNotRead = null, redact = [] } = {}) {
   const f = installFacts(installRecord);
   const problems = [];
   const expected = expectedRoots(installRecord);
@@ -344,22 +359,30 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     problems.push('no after snapshot was taken');
   } else if (before) {
     ({ added, changed, removed } = diffSnapshots(before, after));
-    const fits = (k) => { const c = classifyRoot(k, { assetPack }).category; return c !== 'other' && (allowed.size === 0 || allowed.has(c)); };
+    // A generic import's folder is named after this install (GIW:221-224): with that exact root known, another /Game/Fab/<Name>
+    // folder is some other install's, even though it has the same category.
+    const exact = expected.find((r) => r.exact);
+    const fits = (k) => {
+      const c = classifyRoot(k, { assetPack }).category;
+      if (c === 'other' || (allowed.size !== 0 && !allowed.has(c))) return false;
+      return !(c === 'fab-generic' && exact && !underRoot(k, exact.root));
+    };
     attributable = [...added, ...changed].filter(fits);
     const unrelated = [...added, ...changed].filter((k) => !fits(k));
     if (unrelated.length) problems.push(`${unrelated.length} added or changed file(s) lie outside the roots this install writes to and are not counted as landed`);
     const rootPlugins = [...added, ...changed].filter((k) => k.endsWith('.uplugin') && PLUGIN_ROOTS.includes(k.split('/').slice(0, -1).join('/')));
     if (rootPlugins.length) problems.push(`${rootPlugins.join(', ')}: a .uplugin directly in a plugins folder is not where Fab installs (PLW:186-216), and the engine then searches no deeper there, so no other plugin under it loads (Engine/Source/Runtime/Projects/Private/PluginManager.cpp:1177-1210)`);
-    const exact = expected.find((r) => r.exact);
-    if (exact && attributable.some((k) => k.startsWith('/Game/Fab/') && classifyRoot(k).category === 'fab-generic' && !k.startsWith(`${exact.root}/`))) {
-      problems.push(`files landed in a /Game/Fab folder other than the expected ${exact.root}`);
+    if (exact) {
+      const others = sorted(unrelated.filter((k) => classifyRoot(k).category === 'fab-generic').map((k) => classifyRoot(k).root));
+      for (const root of others) problems.push(`files landed in ${root}, not in this install's ${exact.root}: another install's folder, not counted as landed`);
     }
     if (startedNothing) attributable = [];
     state = startedNothing ? 'not-inventoried' : attributable.length ? 'landed' : 'nothing-landed';
     if (state === 'nothing-landed') problems.push('nothing attributable landed between the snapshots; the toolset gives no completion signal, so the import may still be running');
   } else {
+    // Only the exact root counts here: any other /Game/Fab/<Name> is left out, as with a before snapshot.
     const exact = expected.find((r) => r.exact);
-    const present = exact && !startedNothing ? Object.keys(after.files ?? {}).filter((k) => k.startsWith(`${exact.root}/`)).sort() : [];
+    const present = exact && !startedNothing ? Object.keys(after.files ?? {}).filter((k) => underRoot(k, exact.root)).sort() : [];
     if (present.length) {
       state = 'landed';
       added = present;
@@ -381,9 +404,25 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     }
   }
 
-  // The editor's report is text the engine and Python wrote (exception messages carry file paths): redacted before it is copied.
-  const facts = isObject(editorFacts) ? redactPaths(editorFacts, redact) : null;
+  const landedPathsList = sorted(attributable.map(landedPath));
+  const content = contentPaths(landedPathsList);
+  const undescribable = content.filter((p) => !DESCRIBABLE_PACKAGE.test(p));
+  if (undescribable.length) problems.push(`${undescribable.join(', ')}: not a package name the editor can load (a '.', '\\' or ':' in a segment), so not described`);
+
+  // The editor's report is text the engine and Python wrote (exception messages carry file paths): redacted before it is copied. A
+  // refused report carries no facts; one that raised an exception may carry some, but is not a complete read.
+  const report = isObject(editorFacts) ? redactPaths(editorFacts, redact) : null;
+  const facts = report && !report.refused ? report : null;
   if (facts) for (const p of Array.isArray(facts.problems) ? facts.problems : []) problems.push(`editor: ${p}`);
+  const factsRead = !!facts && !facts.error;
+  let factsNotReadReason = null;
+  if (!factsRead) {
+    factsNotReadReason = factsNotRead ?? (report?.refused ? `fab_readback.py refused the request: ${report.refused}`
+      : report?.error ? 'fab_readback.py raised an exception'
+        : content.length === 0 ? 'no landed content package to describe'
+          : content.length === undescribable.length ? 'no landed content package has a name the editor can load'
+            : 'no editor report was given');
+  }
   return {
     schema: READBACK_SCHEMA,
     listingId: f.listingId,
@@ -393,7 +432,7 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     snapshots: { before: snapshotSummary(before), after: snapshotSummary(after) },
     state,
     expectedRoots: expected.map(({ root, rule, source }) => ({ root, rule, source })),
-    landedPaths: sorted(attributable.map(landedPath)),
+    landedPaths: landedPathsList,
     roots: [...roots.values()].sort((x, y) => (x.root < y.root ? -1 : x.root > y.root ? 1 : 0)),
     added: added.map(landedPath),
     changed: changed.map(landedPath),
@@ -401,12 +440,22 @@ export function buildReadback({ installRecord, before = null, after = null, edit
     classes: facts && isObject(facts.classes) ? facts.classes : null,
     meshes: facts && Array.isArray(facts.meshes) ? facts.meshes : null,
     materials: facts && Array.isArray(facts.materials) ? facts.materials : null,
+    factsRead,
+    factsNotReadReason,
     problems,
   };
 }
 
-/** The /Game package paths an editor session should describe: the landed content packages of a record. */
+/**
+ * The /Game package paths an editor session should describe: the landed content packages of a record whose names the editor can
+ * load (DESCRIBABLE_PACKAGE). The others stay in landedPaths and buildReadback names them in a problem.
+ */
 export function landedContent(record) {
+  return contentPaths(record?.landedPaths ?? []).filter((p) => DESCRIBABLE_PACKAGE.test(p));
+}
+
+/** Every landed /Game path of a record, describable or not: content landed, so the editor step has facts to read. */
+export function landedContentPaths(record) {
   return contentPaths(record?.landedPaths ?? []);
 }
 
@@ -467,6 +516,8 @@ export function rehearsalFacts(record) {
     roots: record.roots ?? [],
     counts: { added: (record.added ?? []).length, changed: (record.changed ?? []).length, removed: (record.removed ?? []).length },
     classes: record.classes ?? null,
+    factsRead: typeof record.factsRead === 'boolean' ? record.factsRead : null,
+    factsNotReadReason: receiptFact(record.factsNotReadReason ?? null),
     meshes: Array.isArray(record.meshes) ? record.meshes.map((m) => ({
       fieldsPresent: Object.keys(m ?? {}).filter((k) => k !== 'unreadable').sort(),
       unreadable: Object.keys(m?.unreadable ?? {}).sort(),

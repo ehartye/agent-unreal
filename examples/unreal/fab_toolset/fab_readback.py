@@ -43,7 +43,9 @@ NATIVE_MODULE = "agent_unreal_import_native"
 PROBE_MODULE = "agent_unreal_asset_probe"
 NATIVE_READ_FROM = "loaded-asset (fab read-back, separate editor session)"
 SETTLE_SECONDS = 1.0
-# A package path as the snapshot writes it: /Game/ and segments without '.', '\\' or empty parts.
+# A package name the editor can look up and load: /Game/ and segments without '.', '\\', ':' or empty parts. The same pattern as
+# DESCRIBABLE_PACKAGE in fab-readback-checks.mjs. The snapshot keys Content/A/My.Mesh.uasset as /Game/A/My.Mesh: such a name is
+# skipped on its own (listed in "skipped", with a problem) and the rest of the request is still described.
 PACKAGE = re.compile(r"/Game(/[^/\\.:]+)+\Z")
 
 report = {
@@ -53,6 +55,7 @@ report = {
     "assets": [],
     "classes": {},
     "missing": [],
+    "skipped": [],
     "meshes": [],
     "materials": [],
     "problems": [],
@@ -76,9 +79,6 @@ def refusal(loaded):
     packages = loaded.get("packages")
     if not isinstance(packages, list) or not packages:
         return "the request names no packages"
-    for p in packages:
-        if not isinstance(p, str) or not PACKAGE.match(p):
-            return "%r is not a /Game package path" % (p,)
     for key in ("nativeReadBack", "assetProbe"):
         if not isinstance(loaded.get(key), str) or not loaded[key]:
             return "the request has no %s path" % key
@@ -210,7 +210,18 @@ def main():
         finish()
         return
     request = loaded
-    report["packages"] = list(request["packages"])
+    # Each name that is not a loadable /Game package is skipped on its own; it never reaches the registry scan or load_asset.
+    good = [p for p in request["packages"] if isinstance(p, str) and PACKAGE.match(p)]
+    report["skipped"] = [p for p in request["packages"] if not (isinstance(p, str) and PACKAGE.match(p))]
+    if report["skipped"]:
+        report["problems"].append("%d requested name(s) are not a /Game package path the editor can load and were not described: %s"
+                                  % (len(report["skipped"]), ", ".join(repr(p) for p in report["skipped"])[:600]))
+    request["packages"] = good
+    report["packages"] = list(good)
+    if not good:
+        unreal.log_warning("[fab_readback] no requested name is a /Game package path; nothing to describe")
+        finish()
+        return
     state["handle"] = unreal.register_slate_post_tick_callback(tick)
     unreal.log("[fab_readback] tick callback registered for %d packages" % len(request["packages"]))
 

@@ -46,11 +46,19 @@
 // stdout carries the JSON (also written to --out); progress goes to stderr. It holds no absolute path: text from the editor has the
 // project, engine, checkout and temp folders, home folders and any other drive or UNC path replaced. A project that does not enable
 // PythonScriptPlugin runs no script, so the editor step then waits until --timeout.
-// Exit 0 when the state is landed (and, with --ledger, the install is in the ledger), 1 for nothing-landed or not-inventoried, or
-// for a landed read-back the ledger did not record (ledger.action not-recorded), 2 on a usage error (bad arguments, an unreadable
-// --install-record or --before, a refused --out, --ledger or --logs, a ledger file that is not a ledger) with nothing on stdout, and
-// 2 as well when the ledger write itself fails after the read-back, which then is on stdout with ledger.action 'refused'. Windows
-// only for the editor step.
+// Every read-back record says whether the editor facts were read: factsRead true only when fab_readback.py wrote a report that was
+// neither refused nor ended by an exception; otherwise factsNotReadReason says why (--no-editor, the editor did not start, timed
+// out or wrote no report, nothing landed in /Game). A landed install is still recorded in the ledger when the facts were not read:
+// its landed paths come from the snapshots, not from the editor.
+// Exit codes, the first that applies:
+//   2  a usage error (bad arguments, an unreadable --install-record or --before, a refused --out, --ledger or --logs, a ledger file
+//      that is not a ledger), with nothing on stdout; or the ledger write failed after the read-back, which then is on stdout with
+//      ledger.action 'refused'
+//   1  nothing-landed or not-inventoried, or a landed read-back the ledger did not record (ledger.action not-recorded)
+//   3  landed with content under /Game, --no-editor not given, and the editor facts were not read (factsRead false); the record
+//      and any ledger entry are written as for exit 0
+//   0  landed (and, with --ledger, the install is in the ledger), with the editor facts read, --no-editor given, or no /Game content
+// Windows only for the editor step.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,8 +67,8 @@ import { RUN_SCHEMA, canonicalPath, outputPathFormProblem, outputPathProblem } f
 import { editorEnv, launchArgs } from './fab-driver-plan.mjs';
 import { INSTALL_STATES, LedgerError, buildEntry, defaultLedgerPath, readLedger, recordInstall } from './fab-ledger.mjs';
 import {
-  READBACK_RUN_SCHEMA, READBACK_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, landedContent, pickInstallRecord, redactPaths, snapshotProblems,
-  snapshotProject,
+  READBACK_RUN_SCHEMA, READBACK_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, landedContent, landedContentPaths, pickInstallRecord, redactPaths,
+  snapshotProblems, snapshotProject,
 } from './fab-readback-checks.mjs';
 
 const USAGE = [
@@ -68,7 +76,7 @@ const USAGE = [
   '       node fab_readback.mjs --project <Project.uproject> --install-record <run.json> [--before <snapshot.json>]',
   '         [--engine <UE root>] [--no-editor] [--ledger [<FabLedger.json>]] [--out <file>] [--logs <dir>] [--timeout <seconds>]',
 ].join('\n');
-const EXIT = Object.freeze({ landed: 0, notLanded: 1, usage: 2 });
+const EXIT = Object.freeze({ landed: 0, notLanded: 1, usage: 2, factsNotRead: 3 });
 const VALUE_FLAGS = new Set(['--project', '--engine', '--install-record', '--before', '--out', '--logs', '--timeout']);
 const SWITCHES = new Set(['--snapshot-only', '--no-editor']);
 /** The outputs --out may replace: a snapshot, a read-back record, or a read-back with its ledger result. */
@@ -204,7 +212,7 @@ const after = snapshotProject({ projectDir, engineDir: engine });
 const repo = resolve(import.meta.dirname, '..', '..', '..');
 const redact = [[projectDir, '<project>'], [engine, '<engine>'], [repo, '<repo>'], [logsDir, '<logs>'], [tmpdir(), '<tmp>']]
   .filter(([p]) => p).sort((a, b) => b[0].length - a[0].length);
-let record = buildReadback({ installRecord: picked.record, before, after, redact });
+let record = buildReadback({ installRecord: picked.record, before, after, factsNotRead: options['no-editor'] ? '--no-editor' : null, redact });
 const content = landedContent(record);
 
 if (content.length && !options['no-editor']) {
@@ -250,7 +258,8 @@ if (content.length && !options['no-editor']) {
   if (!facts) editorProblems.push('the editor wrote no read-back report: classes, meshes and materials were not read');
   else if (facts.refused) editorProblems.push(`fab_readback.py refused the request: ${facts.refused}`);
   else if (facts.error) editorProblems.push('fab_readback.py raised an exception (see its report in the kept logs)');
-  record = buildReadback({ installRecord: picked.record, before, after, editorFacts: facts && !facts.refused ? facts : null, redact });
+  const factsNotRead = facts ? null : spawnError ? 'the editor did not start' : timedOut ? `the editor timed out after ${timeout} s` : 'the editor wrote no read-back report';
+  record = buildReadback({ installRecord: picked.record, before, after, editorFacts: facts, factsNotRead, redact });
   record.problems.push(...redactPaths(editorProblems, redact));
   if (logsDir) say(`  kept the request, report and editor log in ${logs} (--logs)`);
   else if (editorProblems.length) say(`  kept the request, report and editor log in ${logs}`);
@@ -259,7 +268,9 @@ if (content.length && !options['no-editor']) {
   record.problems.push('--no-editor: classes, meshes and materials were not read');
 }
 
-let exitCode = record.state === 'landed' ? EXIT.landed : EXIT.notLanded;
+// Landed content whose facts the editor step should have read and did not: exit 3 (the record and the ledger entry are still written).
+const factsMissing = record.state === 'landed' && !options['no-editor'] && landedContentPaths(record).length > 0 && !record.factsRead;
+let exitCode = record.state !== 'landed' ? EXIT.notLanded : factsMissing ? EXIT.factsNotRead : EXIT.landed;
 let output = record;
 if (ledgerPath) {
   const shown = redactPaths(ledgerPath, redact).replace(/\\/g, '/');
@@ -278,11 +289,11 @@ if (ledgerPath) {
   }
   // Exit 0 promises a landed install that is in the ledger: a landed read-back the ledger did not take (an incomplete install
   // call, which may have started a download but is not a recorded install) exits 1.
-  if (ledger.action === 'not-recorded' && exitCode === EXIT.landed) exitCode = EXIT.notLanded;
+  if (ledger.action === 'not-recorded' && (exitCode === EXIT.landed || exitCode === EXIT.factsNotRead)) exitCode = EXIT.notLanded;
   output = { schema: READBACK_RUN_SCHEMA, readback: record, ledger };
   say(`ledger: ${ledger.action} at ${shown}${ledger.reason ? ` (${ledger.reason})` : ''}${ledger.error ? ` (${ledger.error})` : ''}`);
 }
 
 process.stdout.write(write(output));
-say(`read-back: ${record.state}, ${record.landedPaths.length} landed path(s)${record.problems.length ? `; ${record.problems.length} problem(s)` : ''}`);
+say(`read-back: ${record.state}, ${record.landedPaths.length} landed path(s), editor facts ${record.factsRead ? 'read' : `not read (${record.factsNotReadReason})`}${record.problems.length ? `; ${record.problems.length} problem(s)` : ''}`);
 process.exit(exitCode);

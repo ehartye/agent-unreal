@@ -1,5 +1,6 @@
-// The Fab provenance ledger: one entry per installed (listingId, assetFormat), written beside the .uproject so that it is kept in
-// version control and survives a project whose Saved/, Intermediate/, DerivedDataCache/ and Binaries/ are deleted and regenerated.
+// The Fab provenance ledger: one entry per installed (listingId, assetFormat), written by default beside the .uproject so that it is
+// kept in version control and survives a clean of Saved/, Intermediate/, DerivedDataCache/ and Binaries/. A project that is deleted
+// whole and regenerated takes that file with it: keep the ledger at a caller-given path outside such a project.
 //   - parseLedger / serializeLedger: the strict file format, pure (a licence audit can parse a ledger without touching the disk)
 //   - buildEntry / upsertEntry: an entry from one InstallFabListing record, the listing records beside it and an optional read-back
 //   - readLedger / recordInstall: refuse a malformed file and leave it byte-identical; write only on change, through a temp file
@@ -24,27 +25,44 @@ export const LEDGER_FILE_NAME = 'FabLedger.json';
 
 /** Every entry key, in the order the file writes them. */
 export const ENTRY_FIELDS = Object.freeze([
-  'listingId', 'assetFormat', 'fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'aiTrainingForbidden', 'aiGenerated',
-  'engineVersion', 'distributionMethod', 'kind', 'firstInstalledAt', 'lastInstalledAt', 'installState', 'readbackState', 'landedPaths',
-  'absent', 'sources',
+  'listingId', 'assetFormat', 'fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'entitledLicenses', 'aiTrainingForbidden',
+  'aiGenerated', 'engineVersion', 'distributionMethod', 'kind', 'firstInstalledAt', 'lastInstalledAt', 'installState', 'readbackState',
+  'landedPaths', 'absent', 'sources',
 ]);
 
 /** The fields the toolset may or may not report for a listing: null when it did not, named in absent, sourced in sources when it did. */
 export const FACT_FIELDS = Object.freeze([
-  'fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'aiTrainingForbidden', 'aiGenerated', 'engineVersion',
-  'distributionMethod', 'kind',
+  'fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'entitledLicenses', 'aiTrainingForbidden', 'aiGenerated',
+  'engineVersion', 'distributionMethod', 'kind',
 ]);
 
-/** The listing fields read from listing records, most authoritative tool first. */
-const LISTING_FIELDS = Object.freeze(['fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'aiTrainingForbidden', 'aiGenerated']);
+/** The listing fields read from listing records. */
+const LISTING_FIELDS = Object.freeze(['fabUrl', 'title', 'seller', 'sellerId', 'listingType', 'licenses', 'entitledLicenses', 'aiTrainingForbidden', 'aiGenerated']);
 export const LISTING_PRECEDENCE = Object.freeze(['GetFabListingDetails', 'SearchFabMyLibrary', 'SearchFabListings']);
+/**
+ * The tools a listing field may come from, most authoritative first; a field not named here takes LISTING_PRECEDENCE. Two licence
+ * fields, because the tools report two different things under one name:
+ *   licenses          the licences the listing OFFERS: details' [{ name, licenseId, free, price? }] (FTJ:232-252) or search's
+ *                     [{ name, licenseId }] (FTJ:206-224)
+ *   entitledLicenses  the licences the signed-in user HOLDS: the library's slugs, read from the entitlement (FCP:747-756, FTJ:1109)
+ */
+export const FIELD_TOOLS = Object.freeze({
+  licenses: Object.freeze(['GetFabListingDetails', 'SearchFabListings']),
+  entitledLicenses: Object.freeze(['SearchFabMyLibrary']),
+});
+const toolsFor = (field) => FIELD_TOOLS[field] ?? LISTING_PRECEDENCE;
 const SOURCE_TOOLS = Object.freeze([...LISTING_PRECEDENCE, 'InstallFabListing']);
 /** Lower is more authoritative; the install result only ever supplies a listing's display title. */
 export const SOURCE_RANK = Object.freeze(Object.fromEntries(SOURCE_TOOLS.map((tool, i) => [tool, i])));
 
-/** The install record states an entry is built from: a download handed to the editor (FTJ:876-909) or one already running (FTJ:912-924). */
-export const INSTALL_STATES = Object.freeze(['install-started', 'already-in-progress', 'ok']);
+/**
+ * The install record states an entry is built from: a download handed to the editor (FTJ:876-909) or one already running
+ * (FTJ:912-924). fab-driver-checks.mjs classify never gives an InstallFabListing record the state ok.
+ */
+export const INSTALL_STATES = Object.freeze(['install-started', 'already-in-progress']);
+/** Strongest first: the merged readbackState is the strongest any recorded read-back reached. */
 export const READBACK_STATES = Object.freeze(['landed', 'nothing-landed', 'not-inventoried']);
+const readbackRank = (state) => (state === null ? READBACK_STATES.length : READBACK_STATES.indexOf(state));
 const KINDS = Object.freeze(['content', 'plugin']); // FTJ:897
 
 export class LedgerError extends Error {
@@ -126,10 +144,13 @@ function checkEntry(entry, where, make) {
   }
   if (entry.kind !== null && !KINDS.includes(entry.kind)) fail('kind is not content, plugin or null');
   for (const f of ['aiTrainingForbidden', 'aiGenerated']) if (entry[f] !== null && typeof entry[f] !== 'boolean') fail(`${f} is not true, false or null`);
-  if (entry.licenses !== null) {
-    if (!isObject(entry.licenses) || Object.keys(entry.licenses).sort().join() !== 'source,value') fail('licenses is not { source, value } or null');
-    if (!LISTING_PRECEDENCE.includes(entry.licenses.source)) fail(`licenses.source is not one of ${LISTING_PRECEDENCE.join(', ')}`);
-    if (!Array.isArray(entry.licenses.value)) fail('licenses.value is not an array');
+  for (const field of ['licenses', 'entitledLicenses']) {
+    const v = entry[field];
+    if (v === null) continue;
+    if (!isObject(v) || Object.keys(v).sort().join() !== 'source,value') fail(`${field} is not { source, value } or null`);
+    if (!toolsFor(field).includes(v.source)) fail(`${field}.source is not one of ${toolsFor(field).join(', ')}`);
+    if (!Array.isArray(v.value)) fail(`${field}.value is not an array`);
+    if (field === 'entitledLicenses' && v.value.some((slug) => !nonEmpty(slug))) fail('entitledLicenses.value is not an array of slug strings');
   }
   if (!isTimestamp(entry.firstInstalledAt)) fail('firstInstalledAt is not an ISO 8601 date-time with a zone');
   if (!isTimestamp(entry.lastInstalledAt)) fail('lastInstalledAt is not an ISO 8601 date-time with a zone');
@@ -150,7 +171,9 @@ function checkEntry(entry, where, make) {
   for (const field of FACT_FIELDS) {
     if ((entry[field] !== null) !== own(entry.sources, field)) fail(`sources.${field} must be present exactly when ${field} is not null`);
   }
-  if (entry.licenses !== null && entry.sources.licenses !== entry.licenses.source) fail('sources.licenses differs from licenses.source');
+  for (const field of ['licenses', 'entitledLicenses']) {
+    if (entry[field] !== null && entry.sources[field] !== entry[field].source) fail(`sources.${field} differs from ${field}.source`);
+  }
 }
 
 /** A ledger with no entries. */
@@ -189,9 +212,12 @@ export function serializeLedger(ledger) {
 
 // Where a listing record carries each field, and the type that counts as carrying it. The engine omits an empty fabUrl, sellerId
 // and licences (FTJ:383-386, FTJ:373-376, FTJ:208-211, FTJ:1064-1067, FTJ:1099-1108, FTJ:135-141); an empty string is treated the same.
+// Both licence fields read the record's own "licenses" key (RECORD_KEY); which tool it came from decides what it means (FIELD_TOOLS).
+const RECORD_KEY = Object.freeze({ entitledLicenses: 'licenses' });
 const CARRIES = Object.freeze({
   fabUrl: nonEmpty, title: nonEmpty, seller: nonEmpty, sellerId: nonEmpty, listingType: nonEmpty,
   licenses: (v) => Array.isArray(v),
+  entitledLicenses: (v) => Array.isArray(v) && v.every(nonEmpty),
   aiTrainingForbidden: (v) => typeof v === 'boolean',
   aiGenerated: (v) => typeof v === 'boolean',
 });
@@ -212,11 +238,12 @@ function listingItems(records, tool, listingId) {
 
 /**
  * One ledger entry from an InstallFabListing record (makeRecord shape: tool, arguments, finishedAt, state, result) in state
- * install-started, already-in-progress or ok, plus optional listing records (makeRecord shape, any order) and an optional
- * read-back record. Pure. Each listing field comes from the first tool in LISTING_PRECEDENCE whose ok record carries it for the
- * same listingId; the title falls back to the install result's title (the display title the install echoes, FTJ:890, FTJ:917). Values
- * are kept exactly as returned: fabUrl is never built or normalised (FT:341-342), licences keep their shape per tool, and the AI
- * flags are null unless GetFabListingDetails sent them (FTJ:1076-1077); absence is never read as false.
+ * install-started or already-in-progress, plus optional listing records (makeRecord shape, any order) and an optional read-back
+ * record. Pure. Each listing field comes from the first tool in its FIELD_TOOLS list (else LISTING_PRECEDENCE) whose ok record
+ * carries it for the same listingId; the title falls back to the install result's title (the display title the install echoes,
+ * FTJ:890, FTJ:917). Values are kept exactly as returned: fabUrl is never built or normalised (FT:341-342), licences keep their shape
+ * per tool (offered licences in licenses, the library's entitlement slugs in entitledLicenses), and the AI flags are null unless
+ * GetFabListingDetails sent them (FTJ:1076-1077); absence is never read as false.
  * Throws LedgerError LEDGER_INPUT for anything else.
  */
 export function buildEntry({ installRecord, records = [], readback = null } = {}) {
@@ -242,10 +269,11 @@ export function buildEntry({ installRecord, records = [], readback = null } = {}
   const set = (field, value, tool) => { entry[field] = value; entry.sources[field] = tool; };
 
   for (const field of LISTING_FIELDS) {
-    found: for (const tool of LISTING_PRECEDENCE) {
+    const key = RECORD_KEY[field] ?? field;
+    found: for (const tool of toolsFor(field)) {
       for (const item of listingItems(records, tool, listingId)) {
-        if (own(item, field) && CARRIES[field](item[field])) {
-          set(field, field === 'licenses' ? { source: tool, value: clone(item[field]) } : item[field], tool);
+        if (own(item, key) && CARRIES[field](item[key])) {
+          set(field, field === 'licenses' || field === 'entitledLicenses' ? { source: tool, value: clone(item[key]) } : item[key], tool);
           break found;
         }
       }
@@ -287,10 +315,17 @@ export function buildEntry({ installRecord, records = [], readback = null } = {}
  *   - engineVersion, distributionMethod and kind are the newer entry's, or the older one's where the newer has none (an
  *     already-in-progress result has no kind: it started nothing new, FTJ:912-924)
  *   - each listing fact is taken from the higher-ranked source (SOURCE_RANK: details, library, search, then the install's display
- *     title), the newer entry on equal rank, the other entry when one is null; its source moves with it
- *   - the read-back (readbackState with its landedPaths) is the newer entry's, or the older one's when the newer has none
- * So re-recording without listing records or a read-back loses nothing, a later search never displaces details, and installs
- * applied out of order give the same entry. action is 'unchanged' when the result is identical to the stored entry.
+ *     title), the newer entry on equal rank, the other entry when one is null; its source moves with it (entitledLicenses has one
+ *     source, so the newer entry's wins when it has one)
+ *   - landedPaths is the union of both entries' paths: every path any recorded read-back attributed to this key. A later read-back
+ *     that found nothing (nothing-landed: the import may still be running; not-inventoried) never clears it. It is provenance, not
+ *     an inventory of what is on disk now
+ *   - readbackState is the strongest of the two (landed, then nothing-landed, then not-inventoried, then null): once any read-back
+ *     saw this key land, it stays landed. The state of the latest read-back itself is in fab_readback.mjs's output (readback.state)
+ * Both read-back rules depend only on the set of entries merged, never on their order or timestamps, so a same-install re-read
+ * arriving in either order, and installs applied out of order, give the same entry; re-recording without listing records or a
+ * read-back loses nothing, and a later search never displaces details. action is 'unchanged' when the result is identical to the
+ * stored entry.
  */
 export function upsertEntry(ledger, entry) {
   const base = parseLedger(JSON.stringify(ledger));
@@ -310,10 +345,8 @@ export function upsertEntry(ledger, entry) {
     if (merged[field] === null || SOURCE_RANK[older.sources[field]] < SOURCE_RANK[merged.sources[field]]) take(field);
   }
   for (const field of ['engineVersion', 'distributionMethod', 'kind']) if (merged[field] === null && older[field] !== null) take(field);
-  if (merged.readbackState === null && older.readbackState !== null) {
-    merged.readbackState = older.readbackState;
-    merged.landedPaths = [...older.landedPaths];
-  }
+  if (readbackRank(older.readbackState) < readbackRank(merged.readbackState)) merged.readbackState = older.readbackState;
+  merged.landedPaths = [...new Set([...newer.landedPaths, ...older.landedPaths])];
   merged.firstInstalledAt = Date.parse(older.firstInstalledAt) < Date.parse(newer.firstInstalledAt) ? older.firstInstalledAt : newer.firstInstalledAt;
   merged.absent = absentOf(merged);
   const result = canonicalEntry(merged);
@@ -323,7 +356,10 @@ export function upsertEntry(ledger, entry) {
   return { ledger: { schema: LEDGER_SCHEMA, entries }, action };
 }
 
-/** <ProjectDir>/FabLedger.json for a .uproject path: the project root, outside every folder a regeneration deletes. */
+/**
+ * <ProjectDir>/FabLedger.json for a .uproject path: the project root, outside Saved/, Intermediate/, DerivedDataCache/ and Binaries/,
+ * which a clean deletes. Deleting and regenerating the whole project deletes it too.
+ */
 export function defaultLedgerPath(uprojectPath) {
   if (!nonEmpty(uprojectPath) || !/\.uproject$/i.test(uprojectPath)) throw badInput('uprojectPath is not a .uproject path');
   return join(dirname(resolve(uprojectPath)), LEDGER_FILE_NAME);

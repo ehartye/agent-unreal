@@ -13,15 +13,15 @@ import { makeRecord } from './fab-driver-checks.mjs';
 import { RUN_SCHEMA, readbackBefore, runRecords } from './fab-driver-cli-checks.mjs';
 import { IDS, installChooseFile, listingDetailWithProvenance, pythonError, pythonOk, wrap } from './fab-driver-fixtures.mjs';
 import { buildStampedPlan } from './fab-driver-plan.mjs';
-import { LEDGER_FILE_NAME, landedPathProblem, parseLedger } from './fab-ledger.mjs';
+import { ENTRY_FIELDS, LEDGER_FILE_NAME, landedPathProblem, parseLedger } from './fab-ledger.mjs';
 import {
   READBACK_RUN_SCHEMA, READBACK_SCHEMA, REHEARSAL_LABEL, REHEARSAL_SCHEMA, SNAPSHOT_SCHEMA, buildReadback, classifyRoot, diffSnapshots, expectedRoots,
-  landedPath, redactPaths, rehearsalFacts, sanitizeDisplayTitle, sanitizeFolderName, snapshotProject,
+  landedContent, landedPath, redactPaths, rehearsalFacts, sanitizeDisplayTitle, sanitizeFolderName, snapshotProject,
 } from './fab-readback-checks.mjs';
 
 const CLI = join(import.meta.dirname, 'fab_readback.mjs');
 const RECORD_KEYS = ['schema', 'listingId', 'assetFormat', 'kind', 'completionSignal', 'snapshots', 'state', 'expectedRoots', 'landedPaths',
-  'roots', 'added', 'changed', 'removed', 'classes', 'meshes', 'materials', 'problems'];
+  'roots', 'added', 'changed', 'removed', 'classes', 'meshes', 'materials', 'factsRead', 'factsNotReadReason', 'problems'];
 
 /** A new empty project folder with a .uproject; removed after the test. */
 function project(t, name = 'Proj') {
@@ -73,6 +73,9 @@ test('the display title is cleaned as the toolset cleans it before naming the fo
   assert.equal(sanitizeDisplayTitle(undefined, IDS.listing), IDS.listing);
   assert.equal(sanitizeDisplayTitle('x'.repeat(130), IDS.listing).length, 120);
   assert.equal(sanitizeDisplayTitle(`${'x'.repeat(119)}\u{1F600}`, IDS.listing), 'x'.repeat(119), 'a surrogate pair is not split at the cap');
+  // The engine's break ends the whole title: nothing after the dropped pair is appended in the last slot.
+  assert.equal(sanitizeDisplayTitle(`${'x'.repeat(119)}\u{1F600}y`, IDS.listing), 'x'.repeat(119), 'the cap stops the title at a high surrogate');
+  assert.equal(sanitizeDisplayTitle(`${'x'.repeat(118)}\u{1F600}y`, IDS.listing), `${'x'.repeat(118)}\u{1F600}`, 'a pair that fits is kept whole');
 });
 
 test('a project with no Content or Plugins folder snapshots empty, with no absolute path', (t) => {
@@ -174,6 +177,28 @@ test('a generic import landing in /Game/Fab/<Name> is landed; an unrelated chang
   assert.deepEqual(r.roots, [{ root: '/Game/Fab/Synthetic_Crate_1_0', category: 'fab-generic', added: 2, changed: 0 }, { root: '/Game/Maps', category: 'other', added: 0, changed: 1 }]);
   assert.match(r.problems.join('\n'), /1 added or changed file\(s\) lie outside the roots/);
   noAbsolutePaths(r, p.root);
+});
+
+test('another /Game/Fab/<Name> folder is another install\'s: never landed for a generic import named after a different title', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, 'Content/Fab/Other/X.uasset');
+  const after = snapshotProject({ projectDir: p.dir });
+  const r = buildReadback({ installRecord: GLB(), before, after });
+  assert.deepEqual([r.state, r.landedPaths, r.added], ['nothing-landed', [], ['/Game/Fab/Other/X']]);
+  assert.deepEqual(r.roots, [{ root: '/Game/Fab/Other', category: 'fab-generic', added: 1, changed: 0 }]);
+  assert.match(r.problems.join('\n'), new RegExp(`files landed in /Game/Fab/Other, not in this install's ${CRATE}`));
+  // Beside this install's own folder, only its own folder counts.
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const both = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([both.state, both.landedPaths], ['landed', [`${CRATE}/SM_Crate`]]);
+  // Without a before snapshot the same holds: only the exact root is attributed.
+  const blind = buildReadback({ installRecord: GLB(), after });
+  assert.deepEqual([blind.state, blind.landedPaths], ['not-inventoried', []]);
+  // A gltf keeps its Megascans and Materials roots, but not another generic folder.
+  put(p.dir, 'Content/Fab/Megascans/3D/Rock_x1/High/SM_Rock.uasset');
+  const gltf = buildReadback({ installRecord: install({ listingId: IDS.listing, assetFormat: 'gltf' }, { title: 'Rock' }), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual(gltf.landedPaths, ['/Game/Fab/Megascans/3D/Rock_x1/High/SM_Rock']);
 });
 
 test('only changes outside the install\'s roots leave it nothing-landed', (t) => {
@@ -319,9 +344,32 @@ test('editor facts fill classes, meshes and materials and carry their problems',
   const p = project(t);
   const before = snapshotProject({ projectDir: p.dir });
   put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
-  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }),
+  const after = snapshotProject({ projectDir: p.dir });
+  const r = buildReadback({ installRecord: GLB(), before, after,
     editorFacts: { classes: { StaticMesh: 1 }, meshes: [{ asset: `${CRATE}/SM_Crate.SM_Crate` }], materials: [], problems: ['one thing'] } });
   assert.deepEqual([r.classes, r.meshes.length, r.materials, r.problems.at(-1)], [{ StaticMesh: 1 }, 1, [], 'editor: one thing']);
+  assert.deepEqual([r.factsRead, r.factsNotReadReason], [true, null]);
+  // A refused report carries no facts; one that raised an exception is not a complete read; none at all says why.
+  const refused = buildReadback({ installRecord: GLB(), before, after, editorFacts: { refused: 'the request names no packages', classes: { X: 1 } } });
+  assert.deepEqual([refused.factsRead, refused.classes, refused.factsNotReadReason], [false, null, 'fab_readback.py refused the request: the request names no packages']);
+  const raised = buildReadback({ installRecord: GLB(), before, after, editorFacts: { error: 'Traceback', classes: { StaticMesh: 1 } } });
+  assert.deepEqual([raised.factsRead, raised.classes, raised.factsNotReadReason], [false, { StaticMesh: 1 }, 'fab_readback.py raised an exception']);
+  assert.deepEqual([buildReadback({ installRecord: GLB(), before, after, factsNotRead: '--no-editor' }).factsNotReadReason], ['--no-editor']);
+  assert.equal(buildReadback({ installRecord: GLB(), before, after: before }).factsNotReadReason, 'no landed content package to describe');
+});
+
+test('a landed file whose name is no loadable package stays landed but is not sent to the editor', (t) => {
+  const p = project(t);
+  const before = snapshotProject({ projectDir: p.dir });
+  put(p.dir, `Content/${CRATE.slice(6)}/My.Mesh.uasset`);
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`);
+  const r = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual(r.landedPaths, [`${CRATE}/My.Mesh`, `${CRATE}/SM_Crate`], 'keyed as the snapshot keys it');
+  assert.deepEqual(landedContent(r), [`${CRATE}/SM_Crate`]);
+  assert.match(r.problems.join('\n'), new RegExp(`${CRATE}/My\\.Mesh: not a package name the editor can load`));
+  rmSync(join(p.dir, 'Content', ...CRATE.slice(6).split('/'), 'SM_Crate.uasset'));
+  const only = buildReadback({ installRecord: GLB(), before, after: snapshotProject({ projectDir: p.dir }) });
+  assert.deepEqual([only.state, landedContent(only), only.factsNotReadReason], ['landed', [], 'no landed content package has a name the editor can load']);
 });
 
 // ---------- the CLI, end to end, with --snapshot-only and --no-editor: nothing launches
@@ -347,6 +395,7 @@ test('CLI: --snapshot-only writes a before snapshot; --no-editor reads back land
   const r = cli('--project', p.uproject, '--install-record', runFile, '--before', snap, '--no-editor', '--out', recordFile);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual([r.json.state, r.json.landedPaths, r.json.classes], ['landed', [`${CRATE}/SM_Crate`], null]);
+  assert.deepEqual([r.json.factsRead, r.json.factsNotReadReason], [false, '--no-editor']);
   assert.match(r.json.problems.join('\n'), /--no-editor/);
   assert.deepEqual(JSON.parse(readFileSync(recordFile, 'utf8')), r.json);
   noAbsolutePaths(r.json, p.root);
@@ -362,6 +411,28 @@ test('CLI: nothing-landed and not-inventoried exit 1; a single makeRecord file i
   assert.deepEqual([nothing.status, nothing.json.state], [1, 'nothing-landed']);
   const blind = cli('--project', p.uproject, '--install-record', one, '--no-editor');
   assert.deepEqual([blind.status, blind.json.state], [1, 'not-inventoried']);
+});
+
+test('CLI: landed content whose editor facts were not read exits 3, and the ledger still records the landed install', (t) => {
+  const p = project(t);
+  // An "editor" the system cannot run: the spawn fails, no report is written, nothing Unreal runs.
+  const engine = join(p.root, 'engine');
+  mkdirSync(join(engine, 'Engine', 'Binaries', 'Win64'), { recursive: true });
+  writeFileSync(join(engine, 'Engine', 'Binaries', 'Win64', 'UnrealEditor.exe'), 'not a program');
+  const run = writeJson(join(p.root, 'run.json'), driverRun(p));
+  put(p.dir, `Content/${CRATE.slice(6)}/SM_Crate.uasset`, 'mesh', LATER);
+  const logs = join(p.root, 'logs');
+  const ledger = join(p.root, LEDGER_FILE_NAME);
+  const r = cli('--project', p.uproject, '--install-record', run, '--engine', engine, '--logs', logs, '--ledger', ledger, '--timeout', '30');
+  assert.equal(r.status, 3, r.stderr);
+  const rb = r.json.readback;
+  assert.deepEqual([rb.state, rb.factsRead, rb.classes, rb.landedPaths], ['landed', false, null, [`${CRATE}/SM_Crate`]]);
+  assert.match(rb.factsNotReadReason, /the editor (did not start|wrote no read-back report)/);
+  assert.match(r.stderr, /editor facts not read/);
+  assert.deepEqual([r.json.ledger.action, r.json.ledger.entry.readbackState, r.json.ledger.entry.landedPaths], ['created', 'landed', [`${CRATE}/SM_Crate`]]);
+  noAbsolutePaths(r.json, p.root);
+  // --no-editor asks for no facts: the same read-back exits 0.
+  assert.equal(cli('--project', p.uproject, '--install-record', run, '--no-editor').status, 0);
 });
 
 test('CLI: usage errors exit 2 and launch nothing', (t) => {
@@ -524,9 +595,16 @@ test('end to end: install run -> files land -> read-back --ledger records fabUrl
   assert.equal(readFileSync(ledgerFile, 'utf8'), text, 'byte-identical');
   assert.deepEqual(readdirSync(p.dir).filter((n) => n.endsWith('.tmp')), []);
 
-  // An explicit --before wins over the run's: a snapshot of now makes the same install nothing-landed, recorded in its own ledger.
+  // An explicit --before wins over the run's: a snapshot of now makes the same install nothing-landed. Into the same ledger it
+  // changes nothing: a read-back that found nothing never clears the landed paths.
   const now = join(p.root, 'now.json');
   assert.equal(cli('--project', p.uproject, '--snapshot-only', '--out', now).status, 0);
+  const reread = cli('--project', p.uproject, '--install-record', runFile, '--before', now, '--no-editor', '--ledger', ledgerFile);
+  assert.equal(reread.status, 1, reread.stderr);
+  assert.deepEqual([reread.json.readback.state, reread.json.ledger.action, reread.json.ledger.entry.readbackState, reread.json.ledger.entry.landedPaths],
+    ['nothing-landed', 'unchanged', 'landed', rb.landedPaths]);
+  assert.equal(readFileSync(ledgerFile, 'utf8'), text, 'byte-identical');
+  // Into a ledger of its own it is recorded as nothing-landed.
   const other = join(p.root, 'other-ledger.json');
   const fresh = cli('--project', p.uproject, '--install-record', runFile, '--before', now, '--no-editor', '--ledger', other, '--out', join(p.root, 'out.json'));
   assert.equal(fresh.status, 1, fresh.stderr);
@@ -646,7 +724,7 @@ test('rehearsalFacts keeps states, paths, classes and fact fields for a receipt,
   assert.equal(rehearsalFacts(null), null);
 });
 
-test('the committed rehearsal receipt: engine sample content read back as landed in a second editor session, ledger created then unchanged, nothing-landed proven', () => {
+test('the committed rehearsal receipt: engine sample content read back as landed in a second editor session, ledger created then unchanged, a nothing-landed re-read keeps the landed paths, nothing-landed proven', () => {
   const text = readFileSync(join(import.meta.dirname, 'fab-readback-receipt.json'), 'utf8');
   assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text), 'ASCII only');
   assert.ok(!/(?<![A-Za-z])[A-Za-z]:[\\/]/.test(text), 'no drive paths');
@@ -667,6 +745,8 @@ test('the committed rehearsal receipt: engine sample content read back as landed
   // Session 2: landed, classes counted, the importer's mesh read-back and asset_probe's material facts present.
   const rb = r.landed.readback;
   assert.deepEqual([r.landed.exitCode, rb.state, rb.completionSignal, rb.snapshots.before.files, rb.landedPaths.length], [0, 'landed', 'none', 0, 3]);
+  assert.deepEqual([rb.factsRead, rb.factsNotReadReason], [true, null]);
+  assert.match(r.engine.buildVersionNote, /changelist is the same/);
   assert.deepEqual(rb.classes, { StaticMesh: 1, Material: 1, MaterialInstanceConstant: 1 });
   assert.equal(rb.problems.count, 0);
   assert.deepEqual([r.landed.editorReport.nativeReadBackLoaded, r.landed.editorReport.assetProbeLoaded, r.landed.editorReport.missing], [true, true, 0]);
@@ -681,11 +761,17 @@ test('the committed rehearsal receipt: engine sample content read back as landed
   const lg = r.landed.ledger;
   assert.deepEqual([lg.action, lg.entries, lg.readbackState, lg.landedPaths, lg.aiTrainingForbidden, lg.fabUrlKeptExactly, lg.sources.aiTrainingForbidden],
     ['created', 1, 'landed', rb.landedPaths, true, true, 'GetFabListingDetails']);
+  assert.deepEqual(lg.fields, ENTRY_FIELDS, 'the entry as the current ledger code writes it');
+  assert.deepEqual([lg.licensesSource, lg.entitledLicenses, lg.absent.includes('entitledLicenses')], ['GetFabListingDetails', null, true], 'no library record in the run');
   assert.deepEqual([r.repeat.exitCode, r.repeat.ledgerAction, r.repeat.ledgerByteIdentical], [0, 'unchanged', true]);
+  // The same install read back with nothing new, into the same ledger: the landed entry is kept, byte for byte.
+  const rr = r.rereadIntoSameLedger;
+  assert.deepEqual([rr.exitCode, rr.readbackState, rr.ledgerAction, rr.ledgerByteIdentical, rr.entryReadbackState, rr.entryLandedPaths],
+    [1, 'nothing-landed', 'unchanged', true, 'landed', rb.landedPaths]);
   // Nothing landed: before equals after, exit 1, recorded with no paths.
   const none = r.nothingLanded;
-  assert.deepEqual([none.exitCode, none.readback.state, none.readback.landedPaths, none.readback.classes, none.ledger.readbackState, none.ledger.landedPaths],
-    [1, 'nothing-landed', [], null, 'nothing-landed', []]);
+  assert.deepEqual([none.exitCode, none.readback.state, none.readback.landedPaths, none.readback.classes, none.readback.factsRead, none.ledger.readbackState, none.ledger.landedPaths],
+    [1, 'nothing-landed', [], null, false, 'nothing-landed', []]);
   assert.deepEqual(r.cleanup, { projectRemoved: true, leftoverProcesses: 0, unrealEditorProcessesBefore: 0, unrealEditorProcessesAfter: 0 });
 });
 
@@ -858,6 +944,17 @@ test('adapter: an unreadable or invalid request is refused with a report, nothin
   refused(runAdapter('{not json'), /no readable request/, 'not JSON');
   refused(runAdapter('[]'), /not a fab read-back request/, 'a list');
   refused(runAdapter(request([])), /names no packages/, 'no packages');
-  for (const bad of ['/Game/../x', 'C:/abs/SM', '/Engine/X', '/Game/A.B', '/Game//A']) refused(runAdapter(request([bad])), /not a \/Game package path/, bad);
   refused(runAdapter(request(['/Game/A/B'], { nativeReadBack: '' })), /no nativeReadBack path/, 'no native path');
+});
+
+test('adapter: a name that is no /Game package is skipped on its own, never scanned or loaded, and the rest is described', (t) => {
+  const bad = ['/Game/../x', 'C:/abs/SM', '/Engine/X', `${CRATE}/My.Mesh`, '/Game//A', 7];
+  const alone = runAdapter(request(bad), { assets: ASSETS });
+  if (!alone) return t.skip(NO_PYTHON);
+  assert.deepEqual([alone.report.refused, alone.report.skipped, alone.scanned, alone.loaded, alone.quit, alone.tickLeft], [undefined, bad, [], [], true, false]);
+  assert.match(alone.report.problems.join('\n'), /6 requested name\(s\) are not a \/Game package path/);
+  const mixed = runAdapter(request([...bad, `${CRATE}/SM_Crate`]), { assets: ASSETS });
+  assert.deepEqual([mixed.report.skipped, mixed.report.packages, mixed.report.classes, mixed.loaded], [bad, [`${CRATE}/SM_Crate`], { StaticMesh: 1 }, [`${CRATE}/SM_Crate.SM_Crate`]]);
+  assert.deepEqual(mixed.scanned, [[[CRATE], true]], 'only the good name\'s folder is scanned');
+  assert.equal(mixed.report.meshes.length, 1);
 });

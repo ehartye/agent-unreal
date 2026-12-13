@@ -12,8 +12,9 @@
 //   4. fab_readback.mjs --install-record <run> --engine --ledger (editor session 2): the read-back reads the before snapshot from the
 //      run, diffs, and describes the landed meshes and materials in its own editor session; the ledger is a temp file.
 //   5. The same read-back again with --no-editor: the ledger must say unchanged and stay byte-identical.
-//   6. Nothing landed: a snapshot of now as --before, so before equals after; no editor starts and a second temp ledger gets a
-//      nothing-landed entry.
+//   6. Nothing landed: a snapshot of now as --before, so before equals after; no editor starts. Into the SAME ledger as step 4 it
+//      must change nothing (a read-back that found nothing never clears landed paths: unchanged, byte-identical); into a second
+//      temp ledger it is recorded as a nothing-landed entry.
 // Then it deletes the project, counts surviving processes that name it and UnrealEditor processes, and writes a sanitised receipt
 // (default: fab-readback-receipt.json next to this file) through rehearsalFacts and receipt-sanitize.mjs scrub. It refuses to write
 // a receipt with a machine-specific term or a non-ASCII character. --logs keeps the run file, the outputs, the ledgers, the editor
@@ -186,9 +187,9 @@ const onDisk = existsSync(folderOnDisk) ? readdirSync(folderOnDisk).filter((n) =
 say(`  exit ${setupEditor.exit}, ${setupEditor.seconds} s; created ${setupReport?.created?.length ?? 0}; .uasset files on disk: ${onDisk.join(', ') || 'none'}`);
 
 // 4-6. The read-back CLI, as a caller runs it.
-const node = (argv) => {
+const node = (label, argv) => {
   const r = spawnSync(process.execPath, [join(here, 'fab_readback.mjs'), ...argv], { encoding: 'utf8', windowsHide: true, timeout: (timeout + 120) * 1000 });
-  writeFileSync(join(logs, `readback-${argv.includes('--no-editor') ? 'repeat' : argv.includes('--before') ? 'nothing' : 'landed'}.stderr.txt`), r.stderr ?? '');
+  writeFileSync(join(logs, `readback-${label}.stderr.txt`), r.stderr ?? '');
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
   return { status: r.status, json };
@@ -207,16 +208,24 @@ let ledgerText = null;
 let repeatIdentical = null;
 if (onDisk.length) {
   say('read-back session: fab_readback.mjs --ledger (editor session 2)');
-  landed = node(['--project', uproject, '--install-record', runFile, '--engine', engine, '--ledger', ledgerFile, '--logs', readbackLogs, '--timeout', String(timeout)]);
+  landed = node('landed', ['--project', uproject, '--install-record', runFile, '--engine', engine, '--ledger', ledgerFile, '--logs', readbackLogs, '--timeout', String(timeout)]);
   ledgerText = existsSync(ledgerFile) ? readFileSync(ledgerFile, 'utf8') : null;
   say(`  exit ${landed.status}; state ${landed.json?.readback?.state}; ledger ${landed.json?.ledger?.action}`);
-  repeat = node(['--project', uproject, '--install-record', runFile, '--engine', engine, '--no-editor', '--ledger', ledgerFile]);
+  repeat = node('repeat', ['--project', uproject, '--install-record', runFile, '--engine', engine, '--no-editor', '--ledger', ledgerFile]);
   repeatIdentical = ledgerText !== null && existsSync(ledgerFile) && readFileSync(ledgerFile, 'utf8') === ledgerText;
   say(`  repeat: exit ${repeat.status}; ledger ${repeat.json?.ledger?.action}; byte-identical ${repeatIdentical}`);
 }
 const nowSnapshot = join(logs, 'now-snapshot.json');
 const snap = spawnSync(process.execPath, [join(here, 'fab_readback.mjs'), '--project', uproject, '--snapshot-only', '--engine', engine, '--out', nowSnapshot], { encoding: 'utf8', windowsHide: true });
-const nothing = node(['--project', uproject, '--install-record', runFile, '--before', nowSnapshot, '--engine', engine, '--ledger', nothingLedger, '--timeout', String(timeout)]);
+// The same install read back again with before equal to after, into the ledger that already holds the landed entry.
+let reread = { status: null, json: null };
+let rereadIdentical = null;
+if (ledgerText !== null) {
+  reread = node('reread-same-ledger', ['--project', uproject, '--install-record', runFile, '--before', nowSnapshot, '--engine', engine, '--ledger', ledgerFile, '--timeout', String(timeout)]);
+  rereadIdentical = existsSync(ledgerFile) && readFileSync(ledgerFile, 'utf8') === ledgerText;
+  say(`  re-read into the same ledger: exit ${reread.status}; state ${reread.json?.readback?.state}; ledger ${reread.json?.ledger?.action}; byte-identical ${rereadIdentical}`);
+}
+const nothing = node('nothing', ['--project', uproject, '--install-record', runFile, '--before', nowSnapshot, '--engine', engine, '--ledger', nothingLedger, '--timeout', String(timeout)]);
 say(`nothing-landed: snapshot exit ${snap.status}; read-back exit ${nothing.status}; state ${nothing.json?.readback?.state}; ledger ${nothing.json?.ledger?.action}`);
 const editorReport = readJson(join(readbackLogs, 'fab-readback-report.json')) ?? null;
 
@@ -226,8 +235,10 @@ const ledgerFacts = (text, output) => {
   return {
     action: output?.ledger?.action ?? null,
     entries: text ? (() => { try { return parseLedger(text).entries.length; } catch { return null; } })() : 0,
+    fields: e ? Object.keys(e) : null,
     readbackState: e?.readbackState ?? null, landedPaths: e?.landedPaths ?? null, installState: e?.installState ?? null,
     aiTrainingForbidden: e?.aiTrainingForbidden ?? null, aiGenerated: e?.aiGenerated ?? null,
+    licensesSource: e?.licenses?.source ?? null, entitledLicenses: e ? e.entitledLicenses : null,
     fabUrlKeptExactly: e ? e.fabUrl === values.GetFabListingDetails.fabUrl : null,
     sources: e?.sources ?? null, absent: e?.absent ?? null,
   };
@@ -248,6 +259,7 @@ const receipt = scrub({
   entryPoint: 'examples/unreal/fab_toolset/fab_readback.mjs',
   engine: {
     buildVersion: `${buildVersion.MajorVersion}.${buildVersion.MinorVersion}.${buildVersion.PatchVersion} (CL ${buildVersion.Changelist})`,
+    buildVersionNote: 'Engine/Build/Build.version names the patch one lower than the running editor reports; the changelist is the same, so it is one build',
     reportedBySetupEditor: setupReport?.engineVersion ?? null, reportedByReadbackEditor: editorReport?.engineVersion ?? null,
     distribution: 'installed Launcher binary engine',
   },
@@ -274,6 +286,12 @@ const receipt = scrub({
     ledger: ledgerFacts(ledgerText, landed.json),
   },
   repeat: { exitCode: repeat.status, ledgerAction: repeat.json?.ledger?.action ?? null, ledgerByteIdentical: repeatIdentical },
+  rereadIntoSameLedger: {
+    how: 'the same install with a snapshot of now as --before (nothing landed since), into the ledger that holds the landed entry',
+    exitCode: reread.status, readbackState: reread.json?.readback?.state ?? null, ledgerAction: reread.json?.ledger?.action ?? null,
+    ledgerByteIdentical: rereadIdentical, entryReadbackState: reread.json?.ledger?.entry?.readbackState ?? null,
+    entryLandedPaths: reread.json?.ledger?.entry?.landedPaths ?? null,
+  },
   nothingLanded: {
     how: 'a snapshot of now as --before, so before equals after',
     snapshotExitCode: snap.status, exitCode: nothing.status, readback: rehearsalFacts(nothing.json?.readback),
@@ -291,8 +309,12 @@ say(`receipt: ${receiptPath}`);
 say(`cleanup: ${JSON.stringify(cleanup)}`);
 const r = receipt;
 const ok = setupEditor.exit === 0 && r.setup.created.length === 3 && r.landed.exitCode === 0 && r.landed.readback?.state === 'landed'
+  && r.landed.readback?.factsRead === true
   && (r.landed.readback?.meshes?.length ?? 0) >= 1 && (r.landed.readback?.materials?.length ?? 0) >= 1 && r.landed.ledger.action === 'created'
   && r.repeat.ledgerAction === 'unchanged' && r.repeat.ledgerByteIdentical === true
+  && r.rereadIntoSameLedger.exitCode === 1 && r.rereadIntoSameLedger.readbackState === 'nothing-landed' && r.rereadIntoSameLedger.ledgerAction === 'unchanged'
+  && r.rereadIntoSameLedger.ledgerByteIdentical === true && r.rereadIntoSameLedger.entryReadbackState === 'landed'
+  && JSON.stringify(r.rereadIntoSameLedger.entryLandedPaths) === JSON.stringify(r.landed.ledger.landedPaths)
   && r.nothingLanded.exitCode === 1 && r.nothingLanded.readback?.state === 'nothing-landed' && r.nothingLanded.ledger.readbackState === 'nothing-landed'
   && cleanup.projectRemoved && leftoverProcesses === 0 && editorsAfter === 0;
 say(ok ? 'rehearsal passed' : 'rehearsal did NOT show everything it should; see the receipt');
