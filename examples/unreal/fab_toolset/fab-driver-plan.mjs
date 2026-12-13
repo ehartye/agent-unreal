@@ -73,6 +73,17 @@ export function launchArgs({ uproject, script, log }) {
   return [uproject, `-ExecCmds=py ${forward}`, `-abslog=${log}`, '-RenderOffScreen', '-unattended', '-nosplash', '-nosound', '-nopause', '-notraceserver'];
 }
 
+/**
+ * The editor's environment: the caller's, minus every FAB_DRIVER_* variable it carries (the adapter's controls, such as
+ * FAB_DRIVER_KEEP_OPEN, are the runner's to set, never inherited; Windows names compare ignoring case), plus the runner's own
+ * `set` (variables whose value is undefined are left out).
+ */
+export function editorEnv(base, set = {}) {
+  const env = Object.fromEntries(Object.entries(base ?? {}).filter(([k]) => !/^FAB_DRIVER_/i.test(k)));
+  for (const [k, v] of Object.entries(set)) if (v !== undefined && v !== null) env[k] = String(v);
+  return env;
+}
+
 /** The tool's decoded JSON value from a raw Python result (value -> returnValue), or null. */
 export function decodedValue(raw) {
   try {

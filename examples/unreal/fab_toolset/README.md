@@ -45,22 +45,37 @@ Details are in [`fab-toolset-probe-receipt.json`](fab-toolset-probe-receipt.json
 `fab_driver.py` reads the plan from `FAB_DRIVER_PLAN` and writes its report to `FAB_DRIVER_REPORT`. It runs nothing when any
 of these is true:
 
+- [general] the plan file is missing or not JSON, or the JSON is not a plan object (`null`, a list);
 - [general] the plan is a dry run, or does not say `dryRun: false`;
-- [general] a call is not an object, or its arguments are not a JSON object;
+- [general] a call is not an object, or its arguments are not a JSON object, or its `input` and `args` differ (compared
+  type-strictly, so `1` is not `true`);
 - [general] the plan lacks the Node validation stamp (`validation.by` = `fab-driver-checks.mjs#planCalls`, `ok: true`,
   `refused: 0`);
 - [general] the calls no longer match the stamp's sha256 digest;
-- [general] a call names a tool outside the plan's `allowedTools`;
-- [general] an `InstallFabListing` call has no explicit `listingId` and `assetFormat`.
+- [general] a tool name is not exactly one of the six PascalCase names (case-sensitive; aliases and qualified names are
+  refused), or is not on both the adapter's own list of the six and the plan's `allowedTools`;
+- [general] an `InstallFabListing` call has no `listingId` that passes the engine's safe-identifier rule (`[A-Za-z0-9._-]`,
+  no leading, trailing or doubled `.`), or no `assetFormat` that is exactly one of `unreal-engine`, `glb`, `gltf`, `fbx`,
+  `converted-files`, `metahuman`;
+- [general] a `cursorFrom` does not name an earlier call of the same paged tool (`SearchFabListings`, `SearchFabSellers`,
+  `SearchFabMyLibrary`), or the call also passes its own `cursor`.
 
-The Node checks already enforce each of these rules. The adapter repeats them in case someone edits a plan by hand. No
-committed receipt exercises these refusals inside the editor.
+The stamp and its digest are an integrity and consistency check, not an authentication boundary. Anyone who can write the
+plan file can compute them. So the adapter re-validates the rules above itself, independently of what the plan says about
+itself. The Node checks enforce the same rules before a plan exists. `fab-driver.test.mjs` runs `fab_driver.py` under the
+system Python against a stand-in `unreal` module that only records calls, and checks each refusal and the lifecycle below.
+The stand-in tests skip, and say so, where no `python` is on the PATH. No committed receipt exercises these refusals inside
+the editor.
 
 - [general] The adapter always writes its report and, unless the editor must stay open, always quits the editor: on a refused
   or unreadable plan, on any exception, and after the last call.
-- [general] Once an `InstallFabListing` call has been issued, the adapter writes the report and leaves the editor running,
-  because the call only hands a download to the editor and a quit would abort it. The report says `editorStaysOpen: true`
-  and the editor log says so. This path has not been run natively.
+- [general] The editor stays open only once an `InstallFabListing` call has started a download: its result says
+  `handed-to-editor` or `already-in-progress`, or it was still pending when its timeout ran out. A quit would abort that
+  download. The report then says `editorStaysOpen: true` and the editor log says so. An install the engine refused, a
+  `choose-file` answer, or an `execute_tool` that raised started nothing, and the editor quits. This path has not been run
+  natively.
+- [general] `FAB_DRIVER_KEEP_OPEN=1` keeps the editor open in every case, for debugging by hand. Both Node runners drop every
+  `FAB_DRIVER_*` variable from the environment they pass to the editor and set only the ones they need.
 
 ### One contract for a dry run
 
@@ -98,21 +113,33 @@ From Git Bash, set `MSYS_NO_PATHCONV=1` first.
   JSON object (default `{}`). Calls run in the order given.
 - [general] Without `--execute` it is a dry run. It prints `{ mode: "dry-run", launched: false, calls, wouldInstall,
   suppressed, refused }` and needs no engine or project. Exit 0, or 2 when a request is refused.
+- [general] It refuses, exits 2 and writes nothing when `--report` or `--logs` points at the project's `.uproject` (or, for
+  `--report`, any `.uproject` file), or inside the project's `Content`, `Config`, `Source` or `Plugins` folder, or when
+  `--report` names an existing file that is not an earlier output of this driver, or `--logs` names an existing file.
 - [general] With `--execute` it refuses, exits 2 and launches nothing in each of these cases:
   - a request fails validation;
-  - the project's `.uproject` does not enable `PythonScriptPlugin` and `ToolsetRegistry`, or disables `Fab`. Both plugins
-    are off by default. The driver only reads the `.uproject` and never edits it; add the plugins yourself;
-  - the engine is not where `--engine` says.
+  - the project's `.uproject` does not enable `PythonScriptPlugin` and `ToolsetRegistry` for the Win64 editor, or disables
+    `Fab`. Both plugins are off by default. Only a literal `"Enabled": true` counts. A platform or target allow list that
+    leaves out `Win64` or `Editor`, or a deny list that names them, counts as disabled. A plugin listed twice is refused as
+    ambiguous. The driver only reads the `.uproject` and never edits it; add the plugins yourself;
+  - the engine is not where `--engine` says;
+  - the path of `fab_driver.py` contains a space or a comma, which `-ExecCmds` would split. Keep the plugin checkout on a
+    path without either.
+- [general] "Never edits" is about the `.uproject`. The editor itself still writes the project's `Saved` and
+  `Intermediate` folders, as any editor launch does.
 - [general] Otherwise it writes the stamped plan and starts the editor on your project with
   `-ExecCmds="py fab_driver.py"`. It waits for the adapter's report and prints one `makeRecord` per call as JSON on stdout,
   and to `--report` if given.
-- [general] Exit 0 only when every record's state is `ok`. Every other state exits 1 by design, and the record says which:
-  `install-started`, `already-in-progress`, `choose-file`, `sign-in-browser-opened`, an engine error or `incomplete`
-  after a timeout.
-- [general] Editor lifecycle. Without `InstallFabListing`, the adapter quits the editor after the report and the driver
-  waits for the exit. `--timeout` (default 600 s) bounds the whole run. On timeout the driver stops only the editor it
-  started, by PID. With `InstallFabListing`, the editor stays open, because a quit would abort the handed-off download.
-  The driver returns once the report is written and keeps `--logs`, since the editor still writes its log there.
+- [general] Exit 0 only when every record's state is `ok` and the editor exited 0. Every other state exits 1 by design, and
+  the record says which: `install-started`, `already-in-progress`, `choose-file`, `sign-in-browser-opened`, an engine error
+  or `incomplete` after a timeout. A run that timed out, an editor that failed to start, and an editor that exited
+  non-zero also exit 1, even when every record is `ok`.
+- [general] The output (stdout and `--report`) holds absolute paths and the full results, seller-written text included. Do
+  not commit it.
+- [general] Editor lifecycle. The adapter quits the editor after the report and the driver waits for the exit, unless an
+  `InstallFabListing` call actually handed a download to the editor (the report's `editorStaysOpen`). `--timeout`
+  (default 600 s) bounds the whole run. On timeout the driver stops only the editor it started, by PID. When the editor
+  stays open, the driver returns once the report is written and keeps `--logs`, since the editor still writes its log there.
   Reading back what landed, and closing the editor, is a separate step. That path has not been run natively. The kept
   editor runs hidden (`-RenderOffScreen -unattended`); the run output gives its `editor.pid` and `logs`. The shared owned
   process tree drains the processes it started when the wrapped command ends, so under `with-engine-lock` the kept editor
@@ -137,11 +164,14 @@ in one editor launch. It writes [`fab-driver-cli-receipt.json`](fab-driver-cli-r
   tools at runtime. Both records were `complete` with state `ok`. Each page held 2 results and a `nextCursor`. The run
   exited 0, the editor exited 0 and did not stay open, and no process survived (`execute.*`, `cleanup`).
 - [general] The receipt keeps states, listing ids, seller ids and counts. It reduces the `sellerName` argument to its
-  length and keeps no title, seller name or URL. The proof runner refuses to write a receipt that contains any of those
-  or a machine-specific term.
+  length and keeps no title, seller name or URL. Every string in it is sanitised and made ASCII. The proof runner refuses
+  to write a receipt that contains any of those or a machine-specific term.
+
+The committed receipt came from this command; `--timeout 600` is passed on to `fab_driver.mjs` and recorded in the
+receipt's `execute.command`:
 
 ```powershell
-pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver_cli_proof.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --date 2026-12-13
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver_cli_proof.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --timeout 600 --date 2026-12-13
 ```
 
 ## The probe allowlist
@@ -160,8 +190,10 @@ From the plugin root, with no editor running. The editor runs inside the
 [shared owned process tree](../engine_lock/README.md):
 
 ```powershell
-pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_probe.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --logs D:/Evidence/fab-probe --date 2026-12-13
+pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_probe.mjs --engine "C:/Program Files/Epic Games/UE_5.8" --timeout 1200 --date 2026-12-13
 ```
+
+The committed receipt came from this command (the default `--logs`, a new OS-temp folder).
 
 From Git Bash, set `MSYS_NO_PATHCONV=1` first.
 
@@ -185,9 +217,10 @@ not commit them. The receipt keeps:
 - the cursor as `{ present, length }` and the chain proof (whether page 2 sent page 1's `nextCursor`, never the cursor or a hash of it);
 - placeholders (`<engine>`, `<project>`, `<repo>`, `<logs>`, `<tmp>`) in place of machine paths.
 
-The runner refuses to write a receipt that contains any title, seller name, description or URL from the raw pages, or a
-machine-specific term. It exits 0 when AC2 passes with no leftover process, 1 otherwise, and 2 on a usage error or a
-refused plan.
+Every string in the receipt is sanitised and made ASCII. The runner refuses to write a receipt that contains any title,
+seller name, description or URL from the raw pages, or a machine-specific term. AC2 also needs page 1 to hold at least one
+result and every result on both pages to carry a `listingId`. It exits 0 when AC2 passes with no leftover process, 1
+otherwise, and 2 on a usage error or a refused plan.
 
 `node --test examples/unreal/fab_toolset/fab-probe.test.mjs` checks the pure parts and the committed receipt without an
 engine. `fab-driver-cli.test.mjs` checks the entry point's pure parts and its committed receipt. It also runs the CLI itself
@@ -197,7 +230,8 @@ of them run as part of `node scripts/check.mjs`.
 ## Not covered
 
 - [general] Signed-in tools (library, listing details, install) and sign-in itself, natively; the install path's
-  keep-open lifecycle; the MCP route
+  keep-open lifecycle; the timeout path of `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which
+  no native run has hit; the MCP route
   (`ModelContextProtocol` plugin), which `decodeResult` also accepts but the probe did not use; Linux and Mac; a
   source-built engine.
 

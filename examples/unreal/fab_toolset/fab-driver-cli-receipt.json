@@ -134,7 +134,7 @@
         "problem": null,
         "state": "ok",
         "success": true,
-        "seconds": 0.2,
+        "seconds": 0.1,
         "page": {
           "resultCount": 2,
           "listingIds": [],

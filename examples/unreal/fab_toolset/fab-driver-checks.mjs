@@ -229,6 +229,19 @@ export function planCalls(requests, options = {}) {
     return plan;
   }
   requests.forEach((request, index) => {
+    // A request that throws when read (a getter, a toString, a BigInt JSON cannot carry) is refused, never half-planned. Command-line
+    // and runner requests come from JSON.parse or constants and cannot do this; a caller importing planCalls could.
+    try { planOne(request, index); } catch (e) {
+      plan.calls = plan.calls.filter((c) => c.index !== index);
+      plan.wouldInstall = plan.wouldInstall.filter((c) => c.index !== index);
+      plan.suppressed = plan.suppressed.filter((c) => c.index !== index);
+      plan.refused.push({ index, requested: null, errors: [`the request could not be read: ${e?.message ?? 'unknown error'}`] });
+    }
+  });
+  plan.ok = plan.refused.length === 0;
+  return plan;
+
+  function planOne(request, index) {
     const { tool, args } = isObject(request) ? request : {};
     const v = validateCall(tool, args ?? {});
     if (!v.ok) {
@@ -248,9 +261,7 @@ export function planCalls(requests, options = {}) {
       return;
     }
     plan.calls.push({ index, toolset: TOOLSET, tool: name, alias, args: v.args, input: JSON.stringify(v.args) });
-  });
-  plan.ok = plan.refused.length === 0;
-  return plan;
+  }
 }
 
 function decodeValueText(text) {
@@ -284,6 +295,8 @@ export function decodeResult(raw) {
     out.complete = true;
     const texts = Array.isArray(raw.content) ? raw.content.filter((c) => isObject(c) && c.type === 'text' && typeof c.text === 'string').map((c) => c.text) : [];
     if (!texts.length) return { ...out, problem: 'MCP result has no text content' };
+    // isError is a boolean in MCP; anything else ("true", 1, {}) is a malformed result, never a success.
+    if (raw.isError !== undefined && raw.isError !== null && typeof raw.isError !== 'boolean') return { ...out, problem: 'isError is not a boolean' };
     if (raw.isError === true) return { ...out, error: texts.join('\n') };
     if (texts.length !== 1) return { ...out, problem: 'MCP result has more than one text item' };
     out.text = texts[0];

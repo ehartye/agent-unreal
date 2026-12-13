@@ -4,7 +4,7 @@
 import { TOOLSET, TOOL_NAMES, makeRecord, resolveTool, summarizeSearchPage, validateCall } from './fab-driver-checks.mjs';
 import { buildStampedPlan, decodedValue } from './fab-driver-plan.mjs';
 import { pluginEntry } from '../native-build.mjs';
-import { ascii, sanitize } from './receipt-sanitize.mjs';
+import { ascii, presence, sanitize, scrub } from './receipt-sanitize.mjs';
 
 export { PLAN_SCHEMA, REPORT_SCHEMA, VALIDATED_BY, decodedValue, launchArgs, planDigest } from './fab-driver-plan.mjs';
 
@@ -42,10 +42,8 @@ export function projectFile(plugins = PLUGINS) {
   return { FileVersion: 3, EngineAssociation: '5.8', Category: '', Description: '', Modules: [], Plugins: plugins.map(pluginEntry) };
 }
 
-/** A cursor reduced to whether it was there and how long it was; never its value. */
-export function redactCursor(cursor) {
-  return typeof cursor === 'string' && cursor !== '' ? { present: true, length: cursor.length } : { present: false };
-}
+/** A cursor reduced to whether it was there and how long it was; never its value (receipt-sanitize.mjs presence). */
+export const redactCursor = presence;
 
 /** Arguments for the receipt: as sent, with the cursor redacted. */
 export function redactArgs(args) {
@@ -121,7 +119,13 @@ export function judgeProbe({ report, calls, chain, tools }) {
     if (!c.success) reasons.push(`step ${c.step} ${c.tool}: ${c.state}`);
     if (c.executed && !c.executedArgsValid) reasons.push(`step ${c.step}: executed arguments fail validateCall`);
   }
-  if (calls[0] && calls[0].page && !calls[0].page.hasNextCursor) reasons.push('page 1 returned no nextCursor');
+  // Page 1 must hold listings, each with its id: without ids the overlap check below could not tell two pages apart.
+  const page1 = calls[0]?.page;
+  if (calls[0] && !(page1 && page1.resultCount >= 1)) reasons.push('page 1 returned no listings');
+  for (const [n, p] of [[1, page1], [2, calls[1]?.page]]) {
+    if (p && p.listingIds.length !== p.resultCount) reasons.push(`page ${n}: ${p.resultCount - p.listingIds.length} of ${p.resultCount} results carry no listingId`);
+  }
+  if (page1 && !page1.hasNextCursor) reasons.push('page 1 returned no nextCursor');
   if (!chain.length || !chain.every((l) => l.matches)) reasons.push('page 2 did not use page 1\'s nextCursor');
   // A cursor the engine ignored would return page 1 again: the chain proves the cursor was sent, this that it moved the page. Page 2
   // must hold at least one listing, and none of page 1's.
@@ -140,32 +144,33 @@ export function overlap(a, b) {
 
 /**
  * The committed receipt. `meta` holds what the runner read outside the editor (date, engine, Fab, toolchain-free launch line,
- * cleanup). Only whitelisted fields are copied from the report; every string is made ASCII and machine paths become placeholders.
+ * cleanup). Only whitelisted fields are copied from the report; every string in the result (scrub) is made ASCII and machine paths
+ * become placeholders.
  */
 export function buildReceipt({ report, meta = {}, replacements = [] }) {
-  const s = (v) => (typeof v === 'string' ? ascii(sanitize(v, replacements)) : v ?? null);
   const calls = (Array.isArray(report?.calls) ? report.calls : []).map((c) => receiptCall(c, { replacements }));
   const chain = cursorChain(report);
   const tools = runtimeTools(report?.schemaToolNames);
   const verdict = judgeProbe({ report, calls, chain, tools });
   const p1 = calls[0]?.page, p2 = calls[1]?.page;
-  return {
+  // scrub: every string in the receipt (arguments, listing ids and types, meta, launch line) is sanitised and made ASCII.
+  return scrub({
     schema: RECEIPT_SCHEMA,
     date: meta.date ?? null,
     engine: {
       pinned: meta.pinned ?? null, buildVersion: meta.buildVersion ?? null, editorExeProductVersion: meta.exeVersion ?? null,
-      reportedByEditor: s(report?.engineVersion), distribution: meta.distribution ?? null,
+      reportedByEditor: report?.engineVersion ?? null, distribution: meta.distribution ?? null,
     },
     fab: { version: meta.fabVersion ?? null, enabledByDefault: meta.fabEnabledByDefault ?? null },
     route: 'python-toolset-registry',
     routeDetail: 'unreal.ToolsetRegistry.execute_tool from fab_driver.py, polled from a Slate post-tick callback in the editor',
-    launch: (meta.launch ?? []).map(s),
+    launch: meta.launch ?? [],
     project: { location: '<tmp>\\fab-probe-<random>', uprojectPlugins: projectFile().Plugins, modules: 0 },
-    embeddedPython: s(report?.pythonVersion),
+    embeddedPython: report?.pythonVersion ?? null,
     registryAvailable: report?.registryAvailable ?? null,
     toolset: {
-      name: TOOLSET, registered: report?.isToolsetRegistered === true, version: s(report?.schemaToolsetVersion),
-      toolNamesAtRuntime: tools.reported.map(s), resolveToSixTools: tools.sameSix, schemaSource: 'unreal.ToolsetRegistry.get_all_toolset_json_schemas()',
+      name: TOOLSET, registered: report?.isToolsetRegistered === true, version: report?.schemaToolsetVersion ?? null,
+      toolNamesAtRuntime: tools.reported, resolveToSixTools: tools.sameSix, schemaSource: 'unreal.ToolsetRegistry.get_all_toolset_json_schemas()',
     },
     allowlist: [...PROBE_ALLOWLIST],
     planDigest: report?.planDigest ?? null,
@@ -174,7 +179,7 @@ export function buildReceipt({ report, meta = {}, replacements = [] }) {
     pages: { page1ResultCount: p1?.resultCount ?? null, page2ResultCount: p2?.resultCount ?? null, sharedListingIds: overlap(p1?.listingIds, p2?.listingIds).length },
     ac2: verdict,
     cleanup: meta.cleanup ?? null,
-  };
+  }, replacements);
 }
 
 /**
@@ -185,7 +190,8 @@ export function buildReceipt({ report, meta = {}, replacements = [] }) {
 export const SELLER_TEXT_KEYS = Object.freeze(['title', 'seller', 'sellerName', 'description', 'category', 'fileName', 'tags', 'fabUrl', 'url', 'thumbnailUrl', 'profileUrl']);
 
 /**
- * Every string of 3 or more characters under a SELLER_TEXT_KEYS field anywhere in `values` (decoded tool results), except those
+ * Every string of 3 or more characters under a SELLER_TEXT_KEYS field (at any depth below it) anywhere in `values` (decoded tool
+ * results), except those
  * equal (ignoring case) to a string in `exclude`: the caller's own text, such as a search keyword a title happens to equal.
  */
 export function sellerTextIn(values, { exclude = [] } = {}) {
@@ -195,7 +201,9 @@ export function sellerTextIn(values, { exclude = [] } = {}) {
   const walk = (v, key) => {
     if (typeof v === 'string') { if (keys.has(key) && v.length >= 3 && !skip.has(v.toLowerCase())) out.add(v); return; }
     if (Array.isArray(v)) { for (const x of v) walk(x, key); return; }
-    if (isObject(v)) for (const [k, x] of Object.entries(v)) walk(x, k);
+    // Everything nested under a seller-text field is seller text too (the engine writes those fields as strings; a nested shape
+    // such as seller: { name } would still be the seller's).
+    if (isObject(v)) for (const [k, x] of Object.entries(v)) walk(x, keys.has(key) ? key : k);
   };
   for (const v of values ?? []) walk(v, null);
   return [...out];

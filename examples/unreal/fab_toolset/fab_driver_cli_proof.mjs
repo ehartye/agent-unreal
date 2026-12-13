@@ -68,7 +68,8 @@ const run = existsSync(runReport) ? parse(readFileSync(runReport, 'utf8')) : und
 console.log(`execute: exit ${exec.status}, ${Math.round((Date.now() - started) / 1000)} s`);
 if (exec.stderr) console.log(exec.stderr.trimEnd().split('\n').map((l) => `  | ${l}`).join('\n'));
 
-// Cleanup: the project, then any survivor naming it or any UnrealEditor at all (none was running before).
+// Cleanup: count (never stop) any process still naming the project, remove the project, then count UnrealEditor processes (none
+// was running before). A survivor is reported in the receipt and fails the run; stopping it is fab_driver.mjs's job (its timeout).
 const needle = root.replace(/'/g, "''");
 const namingProject = () => Number(ps(`@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${needle}') }).Count`));
 const leftoverProcesses = namingProject();

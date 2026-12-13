@@ -11,23 +11,31 @@
 // enable PythonScriptPlugin and ToolsetRegistry (or disables Fab), or when the engine is not there. The .uproject is only read,
 // never edited. Otherwise it writes the stamped plan (fab-driver-plan.mjs) to --logs (default: a new OS-temp folder), starts the
 // editor on the caller's project with -ExecCmds="py fab_driver.py", waits for the adapter's report and prints one makeRecord per
-// call as JSON on stdout (and to --report). Exit 0 only when every record is ok; any other state (install-started,
-// already-in-progress, choose-file, sign-in-browser-opened, an error, a timeout) exits 1, by design, with the state in the record.
+// call as JSON on stdout (and to --report). Exit 0 only when the editor exited 0 (or was legitimately left open), did not time out
+// and every record is ok; any other state (install-started, already-in-progress, choose-file, sign-in-browser-opened, an error, a
+// timeout, an editor that failed to start or exited non-zero) exits 1, by design, with the state in the record.
 //
-// Editor lifecycle: for a plan without InstallFabListing the adapter quits the editor after the report and this waits for the exit
-// (up to --timeout, then it stops only the editor it started). For a plan with InstallFabListing the adapter leaves the editor
-// running, since a quit would abort the handed-off download: this returns once the report is written, leaves the editor open
-// and does not delete --logs (the editor still writes its log there). Reading back what landed is a separate step.
+// --report and --logs are refused (exit 2, nothing written) when they point at the .uproject, any .uproject file (--report), the
+// project's Content, Config, Source or Plugins folder, or (--report) an existing file that is not an earlier output of this driver.
+// The report holds absolute paths and the full seller-written results: do not commit it.
+//
+// Editor lifecycle: the adapter quits the editor after the report unless an InstallFabListing call actually handed a download to
+// it (report.editorStaysOpen), since a quit would abort that download. Then this returns once the report is written, leaves the
+// editor open and does not delete --logs (the editor still writes its log there); reading back what landed is a separate step.
+// Otherwise this waits for the exit (up to --timeout, then it stops only the editor it started). Every FAB_DRIVER_* variable in the
+// caller's environment is dropped before the editor starts; this sets the ones the adapter needs.
 //
 // Windows only (UnrealEditor.exe). Run it inside the shared owned process tree when the engine is shared:
 //   pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node examples/unreal/fab_toolset/fab_driver.mjs ...
 // Human-readable progress goes to stderr; stdout carries only the JSON.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { buildStampedPlan, launchArgs } from './fab-driver-plan.mjs';
-import { EXIT, RUN_SCHEMA, USAGE, checkProject, dryRunOutput, keepsEditorOpen, parseCliArgs, runExitCode, runRecords } from './fab-driver-cli-checks.mjs';
+import { buildStampedPlan, editorEnv, launchArgs } from './fab-driver-plan.mjs';
+import {
+  EXIT, RUN_SCHEMA, USAGE, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen, outputPathProblem, parseCliArgs, runExitCode, runRecords,
+} from './fab-driver-cli-checks.mjs';
 
 const say = (line) => process.stderr.write(`${line}\n`);
 const emit = (out, reportPath) => {
@@ -43,6 +51,22 @@ const parsed = parseCliArgs(process.argv.slice(2));
 if (!parsed.ok) { say(`${parsed.errors.join('\n')}\n${USAGE}`); process.exit(EXIT.refused); }
 const { options, requests } = parsed;
 const reportPath = options.report ? resolve(options.report) : null;
+
+// --report and --logs are checked before anything is written, so neither a refusal nor a dry run can overwrite the caller's files.
+const existing = (p) => {
+  if (!existsSync(p)) return null;
+  const isDirectory = statSync(p).isDirectory();
+  return { isDirectory, text: isDirectory ? null : readFileSync(p, 'utf8') };
+};
+const projectGiven = options.project ? resolve(options.project) : null;
+for (const [kind, p] of [['report', reportPath], ['logs', options.logs ? resolve(options.logs) : null]]) {
+  const why = p && outputPathProblem({ path: p, uproject: projectGiven, kind, existing: existing(p) });
+  if (why) {
+    process.stdout.write(`${JSON.stringify({ schema: RUN_SCHEMA, mode: options.execute ? 'execute' : 'dry-run', launched: false, refused: why, exitCode: EXIT.refused }, null, 2)}\n`);
+    say(`refused, nothing launched or written: ${why}`);
+    process.exit(EXIT.refused);
+  }
+}
 
 if (!options.execute) {
   const out = dryRunOutput(requests);
@@ -99,19 +123,20 @@ writeFileSync(planPath, JSON.stringify(plan, null, 2));
 const staysOpen = keepsEditorOpen(plan);
 const launch = launchArgs({ uproject, script, log: logPath });
 say(`fab driver: ${plan.calls.map((c) => `${c.tool} ${c.input}`).join('; ')}`);
-say(`  editor on ${uproject}; plan, raw report and editor log in ${logs}${staysOpen ? '; the plan installs, so the editor stays open afterwards' : ''}`);
+say(`  editor on ${uproject}; plan, raw report and editor log in ${logs}${staysOpen ? '; the plan installs, so the editor stays open if the install is handed off' : ''}`);
 
 const started = Date.now();
 const child = spawn(editor, launch, {
-  env: { ...process.env, FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: rawPath, FAB_DRIVER_CALL_TIMEOUT: String(options.callTimeout) },
+  env: editorEnv(process.env, { FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: rawPath, FAB_DRIVER_CALL_TIMEOUT: options.callTimeout }),
   stdio: 'ignore', windowsHide: true, detached: staysOpen,
 });
 let exit = null;
+let didExit = false; // an exit by signal has no code, so the exit itself is tracked apart from its code
 let spawnError = null;
-child.on('exit', (code) => { exit = code; });
+child.on('exit', (code) => { exit = code; didExit = true; });
 child.on('error', (e) => { spawnError = e; });
 const deadline = started + options.timeout * 1000;
-const exited = () => exit !== null || spawnError !== null;
+const exited = () => didExit || spawnError !== null;
 let report;
 // Wait for the adapter's report (it is written whole, so a parse failure means not yet), or the editor's exit, or the deadline.
 while (Date.now() < deadline) {
@@ -120,25 +145,27 @@ while (Date.now() < deadline) {
   await sleep(1000);
 }
 if (!report) report = readJson(rawPath);
-// Without an install the adapter quits the editor after the report: wait for that exit too.
-if (!staysOpen) while (!exited() && Date.now() < deadline) await sleep(500);
-const timedOut = !exited() && !(staysOpen && report);
+// Unless the adapter says an install was handed off and the editor stays open, it quits the editor after the report: wait for that
+// exit too.
+const expectOpen = expectsEditorOpen(plan, report);
+if (!expectOpen) while (!exited() && Date.now() < deadline) await sleep(500);
+const timedOut = !exited() && !expectOpen;
 if (timedOut) {
   // Stop only the editor this started, and its children; never anything else that has the project open.
   spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
   say(`  timed out after ${options.timeout} s: stopped the editor this run started (PID ${child.pid})`);
 }
-if (staysOpen && report && !exited()) child.unref();
+const editorOpen = expectOpen && !exited();
+if (editorOpen) child.unref();
 const editorSeconds = Math.round((Date.now() - started) / 1000);
 
 const records = runRecords(plan, report);
-const exitCode = runExitCode({ report, records });
+const exitCode = runExitCode({ report, records, editor: { exit, timedOut, spawnError, staysOpen: editorOpen } });
 const adapter = report ? {
   engineVersion: report.engineVersion ?? null, pythonVersion: report.pythonVersion ?? null, registryAvailable: report.registryAvailable ?? null,
   isToolsetRegistered: report.isToolsetRegistered ?? null, schemaToolsetVersion: report.schemaToolsetVersion ?? null, schemaToolNames: report.schemaToolNames ?? [],
   refused: report.refused ?? null, error: report.error ?? null, editorStaysOpen: report.editorStaysOpen ?? null,
 } : null;
-const editorOpen = staysOpen && !!report && !exited();
 // The raw report and the editor log hold seller text and machine paths; they are kept only when asked for, or while the editor
 // still writes its log there.
 const keepLogs = logsGiven || editorOpen;
@@ -153,5 +180,6 @@ for (const r of records) say(`  ${r.tool}: ${r.state}${r.error ? ` (${r.error})`
 if (!report) say(`  no adapter report at ${rawPath}`);
 else if (report.refused) say(`  the adapter refused the plan: ${report.refused}`);
 if (out.editor.staysOpen) say('  the editor stays open: InstallFabListing handed a download to it; close it after reading back what landed');
+else if (timedOut) say('  the run timed out: records without a result are incomplete');
 if (!keepLogs) rmSync(logs, { recursive: true, force: true });
 process.exit(exitCode);

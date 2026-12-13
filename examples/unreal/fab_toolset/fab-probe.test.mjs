@@ -156,7 +156,29 @@ test('the receipt passes AC2 on a good report, carries no seller text or cursor,
   fails((r) => { r.calls[1].value = wrap({ query: 'rock', results: [{ listingId: IDS.listing, listingType: '3d-model' }, { listingId: '00000000-0000-0000-0000-000000000009' }] }); },
     /repeated 1 of page 1's listings/);
   fails((r) => { r.refused = 'the plan is a dry run'; }, /refused/);
+  // Page 1 must hold listings, each with an id: two pages of id-less results would otherwise pass the overlap check.
+  fails((r) => { r.calls[0].value = wrap({ query: 'rock', results: [], nextCursor: CURSOR }); }, /page 1 returned no listings/);
+  fails((r) => {
+    const idless = { query: 'rock', results: [{ listingType: 'material' }, { listingType: 'material' }] };
+    r.calls[0].value = wrap({ ...idless, nextCursor: CURSOR });
+    r.calls[1].value = wrap(idless);
+  }, /page 1: 2 of 2 results carry no listingId; page 2: 2 of 2 results carry no listingId/);
   assert.equal(buildReceipt({ report: undefined }).ac2.pass, false);
+});
+
+test('every string in the probe receipt is sanitised and ASCII: arguments, listing ids and types, meta', () => {
+  const home = ['C:', 'Users', 'someone'].join('\\');
+  const report = goodReport();
+  for (const c of report.calls) c.args.keywords = `${home}\\rock`;
+  report.calls[0].value = wrap({ query: 'rock', nextCursor: CURSOR, results: [{ listingId: `id-${home}`, listingType: 'mat\u00e9rial' }, { listingId: 'na\u00efve\u202e' }] });
+  const receipt = buildReceipt({ report, meta: { date: '2026-12-13', fabVersion: `${home}\\Fab`, cleanup: { note: `${home}/x` } } });
+  const text = JSON.stringify(receipt);
+  assert.ok(!/someone/i.test(text), text);
+  assert.ok(/^[\x20-\x7e]*$/.test(text), 'ASCII only');
+  assert.equal(receipt.calls[0].arguments.keywords, '<home>\\rock');
+  assert.deepEqual(receipt.calls[0].page.listingIds, ['id-<home>', 'na?ve?']);
+  assert.deepEqual(receipt.calls[0].page.listingTypes, { 'mat?rial': 1 });
+  assert.equal(receipt.fab.version, '<home>\\Fab');
 });
 
 test('seller text covers seller pages, file names and links, and leaves out ids, statuses and the caller\'s own text', () => {
@@ -166,6 +188,8 @@ test('seller text covers seller pages, file names and links, and leaves out ids,
   }
   for (const t of [IDS.seller, IDS.listing, 'trader', 'choose-file', 'fbx']) assert.ok(!found.includes(t), t);
   assert.ok(!sellerTextIn([sellersPage()], { exclude: ['synthetic seller'] }).includes('Synthetic Seller'));
+  // Anything nested under a seller-text field counts, even in a shape the engine does not write.
+  assert.deepEqual(sellerTextIn([{ results: [{ listingId: IDS.listing, seller: { name: 'Nested Seller', links: ['https://x.invalid/s'] } }] }]).sort(), ['Nested Seller', 'https://x.invalid/s']);
   const report = { calls: [{ index: 0, tool: 'SearchFabSellers', args: { sellerName: 'Synthetic' }, complete: true, error: '', value: wrap(sellersPage()) }] };
   assert.deepEqual(sellerStrings(report).sort(), ['Synthetic Seller', 'https://www.fab.com/sellers/Synthetic'].sort());
 });

@@ -69,11 +69,15 @@ export function parseBuildLog(text, { target, project = PROJECT, module = MODULE
   };
 }
 
-/** Reads a UBT target receipt (<Name>Editor.target / <Name>.target JSON): which of Fab and ToolsetRegistry are in BuildPlugins. */
+/**
+ * Reads a UBT target receipt (<Name>Editor.target / <Name>.target JSON): which of Fab and ToolsetRegistry are in BuildPlugins.
+ * undefined for a missing or unreadable receipt, or JSON that is not an object.
+ */
 export function receiptPlugins(receiptText) {
   if (!receiptText) return undefined;
   let receipt;
   try { receipt = JSON.parse(receiptText); } catch { return undefined; }
+  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) return undefined; // JSON, but not a receipt
   const build = Array.isArray(receipt.BuildPlugins) ? receipt.BuildPlugins : [];
   const explicit = Array.isArray(receipt.Plugins) ? receipt.Plugins : [];
   return {
@@ -83,7 +87,7 @@ export function receiptPlugins(receiptText) {
     buildPluginCount: build.length,
     Fab: build.includes('Fab'),
     ToolsetRegistry: build.includes('ToolsetRegistry'),
-    explicitPlugins: explicit.filter((p) => p.Name === 'Fab' || p.Name === 'ToolsetRegistry'),
+    explicitPlugins: explicit.filter((p) => p?.Name === 'Fab' || p?.Name === 'ToolsetRegistry'),
   };
 }
 
@@ -95,18 +99,22 @@ export function uhtModules(manifestText) {
   if (!manifestText) return undefined;
   let manifest;
   try { manifest = JSON.parse(String(manifestText).replace(/^\uFEFF/, '')); } catch { return undefined; }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) return undefined; // JSON, but not a manifest
   const names = (Array.isArray(manifest.Modules) ? manifest.Modules : []).map((m) => m?.Name);
   return { moduleCount: names.length, Fab: names.includes('Fab'), ToolsetRegistry: names.includes('ToolsetRegistry') };
 }
 
 /**
  * The verdict for one build. 'built' needs exit 0, "Result: Succeeded", the module .cpp compiled, the binary linked and on disk and,
- * when `expect` is given, both the receipt's plugin set and the UHT manifest's module set (`modules`) matching it. 'failed' is a nonzero exit (the finding to report). Anything else is
- * 'inconclusive': the build may have passed without proving it compiled this configuration.
+ * when `expect` is given, both the receipt's plugin set and the UHT manifest's module set (`modules`) matching it. 'failed' is a
+ * nonzero numeric exit (the finding to report). Anything else is 'inconclusive': a timeout, a build with no exit code (the process
+ * did not start, or was killed: nothing says UBT failed), or a build that may have passed without proving it compiled this
+ * configuration.
  */
 export function judgeBuild({ build, parsed, plugins, modules, binaryExists, expect }) {
   const reasons = [];
   if (!build || build.timedOut) return { verdict: 'inconclusive', reasons: [build ? 'timed out' : 'no build'] };
+  if (typeof build.exit !== 'number') return { verdict: 'inconclusive', reasons: [`no exit code (${build.exit ?? 'null'}): the build did not run to an exit`] };
   if (build.exit !== 0) return { verdict: 'failed', reasons: [`UBT exit ${build.exit}`, ...(parsed?.errorLines ?? []).slice(0, 5)] };
   if (parsed?.result !== 'Succeeded') reasons.push(`result line ${parsed?.result ?? 'missing'}`);
   if (!parsed?.compiled) reasons.push('no compile line for the module .cpp');

@@ -40,8 +40,9 @@ A build counts as `built` only when all of these hold:
   `Intermediate/Build/Win64/FabMatrixEditor/FabMatrixEditor.uhtmanifest`, which shows whether the `Fab` and
   `ToolsetRegistry` modules were in the module graph.
 
-A nonzero exit is `failed`, which would reproduce the report. Anything else is `inconclusive`. The receipt records each
-build's raw exit code, the plugin block and the sanitised action lines.
+A nonzero exit code is `failed`, which would reproduce the report. Anything else is `inconclusive`, including a timeout and a
+build with no exit code at all (the process did not start, or was killed). The receipt records each build's raw exit code,
+the plugin block and the sanitised action lines.
 
 The Game receipt also lists Fab, and for b also ToolsetRegistry, in `BuildPlugins`, because the plugins are enabled.
 Neither module is in the Game target's UHT manifest, since both are Editor modules.

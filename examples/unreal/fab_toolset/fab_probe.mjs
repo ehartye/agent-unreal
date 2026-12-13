@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PROJECT, buildProbePlan, buildReceipt, launchArgs, leakedSellerText, probeRequests, projectFile } from './fab-probe-checks.mjs';
+import { editorEnv } from './fab-driver-plan.mjs';
 import { machineTermsIn } from './receipt-sanitize.mjs';
 
 const args = process.argv.slice(2);
@@ -64,7 +65,7 @@ console.log(`  plan: ${built.plan.calls.map((c) => `${c.tool} ${c.input}${c.curs
 
 const started = Date.now();
 const run = spawnSync(editor, launch, {
-  env: { ...process.env, FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: reportPath },
+  env: editorEnv(process.env, { FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: reportPath }),
   stdio: 'ignore', timeout: timeoutSeconds * 1000, windowsHide: true,
 });
 const seconds = Math.round((Date.now() - started) / 1000);

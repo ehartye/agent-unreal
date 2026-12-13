@@ -1,8 +1,12 @@
-// node --test examples/unreal/fab_toolset/fab-driver.test.mjs  (no Unreal, no network, no dependencies)
+// node --test examples/unreal/fab_toolset/fab-driver.test.mjs  (no Unreal, no network, no dependencies; the fab_driver.py tests also run the system python)
 // The payloads are synthetic, built from the engine literals cited in fab-driver-fixtures.mjs; no engine has answered them. Each test
 // changes one fact and expects the matching refusal or state, so a check cannot pass by accident.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ERROR_MATCHER_TABLE, INSTALLABLE_FORMATS, STATES, TOOLS, TOOLSET, TOOL_NAMES,
   classify, classifyError, decodeResult, isEngineVersion, isIsoDate, isSafeIdentifier, isSuccess, makeRecord, planCalls, resolveTool,
@@ -12,6 +16,8 @@ import {
   ENGINE_ERRORS, IDS, LOOKALIKE_ERRORS, SELLER_TEXT, installAlreadyRunning, installChooseFile, installStarted, libraryPage, listingDetail,
   listingsPage, mcpError, mcpOk, pythonError, pythonOk, pythonPending, sellersPage, signInStarted, wrap,
 } from './fab-driver-fixtures.mjs';
+import { PLAN_SCHEMA, VALIDATED_BY, buildStampedPlan, planDigest } from './fab-driver-plan.mjs';
+import { buildProbePlan, probeRequests } from './fab-probe-checks.mjs';
 
 const UE_INSTALL = { listingId: IDS.listing, assetFormat: 'unreal-engine', engineVersion: 'UE_5.6', distributionMethod: 'asset_pack' };
 const errorsOf = (tool, args) => validateCall(tool, args).errors;
@@ -158,6 +164,20 @@ test('only an explicit dryRun false plans the install and sign-in calls, in requ
   assert.equal(plan.calls[3].input, '{}');
 });
 
+test('a request that throws when read is refused, not thrown, and the rest of the plan still validates', () => {
+  const hostile = [
+    { tool: { toString() { throw new Error('boom'); } } },
+    { tool: 'SearchFabListings', args: { get keywords() { throw new Error('getter'); } } },
+    { tool: 'SearchFabListings', args: { keywords: 'rock', count: 10n } },
+  ];
+  for (const request of hostile) {
+    const plan = planCalls([{ tool: 'SearchFabListings', args: {} }, request], { dryRun: false });
+    assert.equal(plan.ok, false);
+    assert.deepEqual(plan.calls.map((c) => c.index), [0]);
+    assert.equal(plan.refused[0].index, 1);
+  }
+});
+
 test('a refused request is never planned and makes the plan not ok, dry or live', () => {
   for (const dryRun of [true, false]) {
     const plan = planCalls([{ tool: 'InstallFabListing', args: { listingId: IDS.listing } }, { tool: 'SearchFabListings', args: {} }, 'junk'], { dryRun });
@@ -200,6 +220,8 @@ test('decodeResult never yields a value for a pending, empty, failed or malforme
     [{ content: [] }, 'MCP result has no text content'],
     [{ content: [{ type: 'text', text: wrap({}) }, { type: 'text', text: wrap({}) }] }, 'MCP result has more than one text item'],
     [{ content: [{ type: 'text', text: JSON.stringify({ query: 'x', results: [] }) }] }, 'value has no returnValue string'],
+    // isError must be a boolean: a truthy non-boolean is malformed, so a valid page beside it is never taken as success.
+    ...['true', 1, 'yes', {}].map((isError) => [{ content: [{ type: 'text', text: wrap({ query: 'x', results: [] }) }], isError }, 'isError is not a boolean']),
     [{ status: 'browser-opened' }, 'unrecognised result shape'],
     [null, 'no result'],
     ['{"returnValue":"{}"}', 'result is not an object'],
@@ -345,4 +367,179 @@ test('the page summary keeps ids, counts and cursor presence, and no seller-writ
   assert.equal(summarizeSearchPage(listingDetail()), null);
   assert.equal(summarizeSearchPage({ query: 'x', results: 'none' }), null);
   assert.equal(summarizeSearchPage(null), null);
+});
+
+// fab_driver.py, the editor-side adapter, run by the system Python against a stand-in `unreal` module (the pattern of
+// examples/unreal/metahuman/mh-probe.test.mjs): the stand-in only records execute_tool calls, console commands and log lines and
+// answers each call with an engine-shaped result (complete, error, value) that the test hands it. No editor, no Fab, no network.
+// The adapter enforces its rules on its own, so these plans are stamped the way anyone can stamp a plan: the digest is public.
+const ADAPTER = join(import.meta.dirname, 'fab_driver.py');
+const ADAPTER_HARNESS = String.raw`
+import json, os, runpy, sys, types
+cfg = json.loads(sys.argv[1])
+for k in [k for k in os.environ if k.upper().startswith("FAB_DRIVER_")]:
+    del os.environ[k]
+os.environ.update(cfg["env"])
+calls, console, logs, ticks = [], [], [], []
+class Result:
+    def __init__(self, answer):
+        self.is_complete = answer.get("mode") != "pending"
+        self._answer = answer
+    def get_editor_property(self, name):
+        return self._answer.get(name, "")
+class ToolsetRegistry:
+    @staticmethod
+    def is_available(): return True
+    @staticmethod
+    def is_toolset_registered(name): return name == "FabToolset.FabToolset"
+    @staticmethod
+    def get_all_toolset_json_schemas(): return json.dumps([{"name": "FabToolset.FabToolset", "version": "1.0", "tools": [{"name": n} for n in cfg["six"]]}])
+    @staticmethod
+    def execute_tool(toolset, tool, arguments):
+        calls.append({"toolset": toolset, "tool": tool, "arguments": arguments})
+        answer = cfg["answers"].get(tool, {})
+        if answer.get("mode") == "raise": raise RuntimeError("execute_tool raised")
+        if answer.get("mode") == "none": return None
+        return Result(answer)
+class SystemLibrary:
+    @staticmethod
+    def get_engine_version(): return "stand-in"
+    @staticmethod
+    def get_project_directory(): return cfg["project"]
+    @staticmethod
+    def execute_console_command(world, command): console.append(command)
+unreal = types.ModuleType("unreal")
+unreal.ToolsetRegistry, unreal.SystemLibrary = ToolsetRegistry, SystemLibrary
+unreal.register_slate_post_tick_callback = lambda fn: ticks.append(fn) or len(ticks)
+unreal.unregister_slate_post_tick_callback = lambda handle: ticks.clear()
+unreal.log = lambda m: logs.append(m)
+unreal.log_warning = lambda m: logs.append(m)
+unreal.log_error = lambda m: logs.append(m)
+sys.modules["unreal"] = unreal
+runpy.run_path(cfg["script"], run_name="__fab_driver__")
+for _ in range(2000):
+    if not ticks: break
+    ticks[0](0.5)
+report = json.load(open(cfg["env"]["FAB_DRIVER_REPORT"], encoding="utf-8")) if os.path.exists(cfg["env"]["FAB_DRIVER_REPORT"]) else None
+print(json.dumps({"calls": calls, "quit": "QUIT_EDITOR" in console, "tickLeft": bool(ticks), "report": report}))
+`;
+
+/** Runs fab_driver.py on `plan` (an object, or raw text) under the stand-in; null when python is not on the PATH. */
+function runAdapter(plan, { answers = {}, env = {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'fab-adapter-test-'));
+  try {
+    const planPath = join(dir, 'plan.json');
+    if (plan !== undefined) writeFileSync(planPath, typeof plan === 'string' ? plan : JSON.stringify(plan));
+    const cfg = {
+      script: ADAPTER, project: dir, six: TOOL_NAMES, answers,
+      env: { FAB_DRIVER_PLAN: planPath, FAB_DRIVER_REPORT: join(dir, 'out', 'report.json'), ...env },
+    };
+    const result = spawnSync('python', ['-I', '-B', '-c', ADAPTER_HARNESS, JSON.stringify(cfg)], { encoding: 'utf8' });
+    if (result.error && result.error.code === 'ENOENT') return null;
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const NO_PYTHON = 'python is not on the PATH: the fab_driver.py rules were not exercised';
+const answer = (value, extra = {}) => ({ error: '', value: wrap(value), ...extra });
+const READ_ANSWERS = { SearchFabListings: answer({ ...listingsPage(), nextCursor: 'synthetic-cursor' }), SearchFabSellers: answer(sellersPage()) };
+/** A plan stamped by hand: what anyone who can write the plan file can do. */
+const forged = (calls, extra = {}) => ({
+  schema: PLAN_SCHEMA, toolset: TOOLSET, dryRun: false, allowedTools: [...new Set(calls.map((c) => c.tool))], calls,
+  validation: { by: VALIDATED_BY, ok: true, refused: 0, digest: planDigest(calls) }, ...extra,
+});
+const step = (index, tool, args, more = {}) => ({ index, tool, args, input: JSON.stringify(args), ...more });
+const refusedRun = (r, pattern, label) => {
+  assert.equal(r.calls.length, 0, `${label}: nothing executed`);
+  assert.equal(r.quit, true, `${label}: the editor quits`);
+  assert.equal(r.report.editorStaysOpen, false, label);
+  assert.match(r.report.refused ?? '', pattern, label);
+  assert.equal(r.report.error, undefined, `${label}: refused, not an exception`);
+};
+
+test('adapter: the plans Node builds run as planned (probe, CLI proof, an alias-requested install) and the editor quits after reads', (t) => {
+  const probe = runAdapter(buildProbePlan(probeRequests({ keywords: 'rock', count: 3 })).plan, { answers: READ_ANSWERS });
+  if (!probe) return t.skip(NO_PYTHON);
+  assert.deepEqual(probe.calls.map((c) => [c.toolset, c.tool, JSON.parse(c.arguments)]), [
+    [TOOLSET, 'SearchFabListings', { keywords: 'rock', count: 3 }], [TOOLSET, 'SearchFabListings', { keywords: 'rock', count: 3, cursor: 'synthetic-cursor' }]]);
+  assert.deepEqual([probe.quit, probe.report.editorStaysOpen, probe.report.refused, probe.report.calls.length], [true, false, undefined, 2]);
+  const cli = runAdapter(buildStampedPlan([{ tool: 'SearchFabListings', args: { keywords: 'rock', count: 2 } }, { tool: 'SearchFabSellers', args: { sellerName: 'Two Words', count: 2 } }]).plan,
+    { answers: READ_ANSWERS });
+  assert.deepEqual(cli.calls.map((c) => c.tool), ['SearchFabListings', 'SearchFabSellers']);
+  assert.equal(cli.quit, true);
+  const alias = runAdapter(buildStampedPlan([{ tool: 'install_fab_listing', args: { listingId: IDS.listing, assetFormat: 'glb' } }]).plan,
+    { answers: { InstallFabListing: answer(installStarted()) } });
+  assert.deepEqual(alias.calls.map((c) => [c.tool, JSON.parse(c.arguments)]), [['InstallFabListing', { listingId: IDS.listing, assetFormat: 'glb' }]]);
+});
+
+test('adapter: an unreadable plan, or JSON that is not a plan object, is refused with a report and the editor quits', (t) => {
+  const missing = runAdapter(undefined);
+  if (!missing) return t.skip(NO_PYTHON);
+  refusedRun(missing, /no readable plan/, 'no plan file');
+  refusedRun(runAdapter('{not json'), /no readable plan/, 'not JSON');
+  for (const text of ['null', '[]', '5', '"plan"']) refusedRun(runAdapter(text), /not a fab driver plan/, text);
+});
+
+test('adapter: tool names must be one of the six exactly, on its own allowlist and the plan\'s', (t) => {
+  const install = { listingId: IDS.listing, assetFormat: 'glb' };
+  const first = runAdapter(forged([step(0, 'installfablisting', {})]));
+  if (!first) return t.skip(NO_PYTHON);
+  refusedRun(first, /not one of the six tools/, 'lower case');
+  for (const tool of ['INSTALLFABLISTING', 'install_fab_listing', `${TOOLSET}.InstallFabListing`, 'fabsignin', 'SomethingElse']) {
+    refusedRun(runAdapter(forged([step(0, tool, install)])), /not one of the six tools/, tool);
+    // Even with a plan allowlist of exactly the six, the call's own name must match one of them exactly.
+    refusedRun(runAdapter(forged([step(0, tool, install)], { allowedTools: TOOL_NAMES })), /not one of the six tools, exactly as named/, `${tool} (six allowed)`);
+  }
+  refusedRun(runAdapter(forged([step(0, 'SearchFabListings', {})], { allowedTools: ['SearchFabListings', 'installfablisting'] })), /allowedTools names/, 'unknown allowedTools entry');
+  refusedRun(runAdapter(forged([step(0, 'InstallFabListing', install)], { allowedTools: ['SearchFabListings'] })), /not in allowedTools/, 'off the plan allowlist');
+});
+
+test('adapter: InstallFabListing needs a safe-identifier listingId and an exact installable assetFormat, both strings', (t) => {
+  const first = runAdapter(forged([step(0, 'InstallFabListing', { listingId: true, assetFormat: 1 })]));
+  if (!first) return t.skip(NO_PYTHON);
+  refusedRun(first, /safe identifier/, 'non-string values');
+  for (const listingId of ['../..', ' ', '', '.a', 'a.', 'a..b', 'a/b', 'a b', 7, null]) {
+    refusedRun(runAdapter(forged([step(0, 'InstallFabListing', { listingId, assetFormat: 'glb' })])), /safe identifier/, JSON.stringify(listingId));
+  }
+  refusedRun(runAdapter(forged([step(0, 'InstallFabListing', { assetFormat: 'glb' })])), /safe identifier/, 'no listingId');
+  for (const assetFormat of ['GLB', ' glb', ' ', '', 'obj', 1, null]) {
+    refusedRun(runAdapter(forged([step(0, 'InstallFabListing', { listingId: IDS.listing, assetFormat })])), /assetFormat from unreal-engine, glb, gltf, fbx, converted-files, metahuman/, JSON.stringify(assetFormat));
+  }
+  refusedRun(runAdapter(forged([step(0, 'InstallFabListing', { listingId: IDS.listing })])), /assetFormat/, 'no assetFormat');
+});
+
+test('adapter: cursorFrom names an earlier call of the same paged tool, without a cursor of its own; arguments compare type-strictly', (t) => {
+  const first = runAdapter(forged([step(0, 'SearchFabListings', {}), step(1, 'SearchFabSellers', { sellerName: 'abc' }, { cursorFrom: 0 })]));
+  if (!first) return t.skip(NO_PYTHON);
+  refusedRun(first, /same paged tool/, 'across tools');
+  refusedRun(runAdapter(forged([step(0, 'SearchFabListings', {}), step(1, 'InstallFabListing', { listingId: IDS.listing, assetFormat: 'glb' }, { cursorFrom: 0 })])), /same paged tool/, 'onto an install');
+  refusedRun(runAdapter(forged([step(0, 'GetFabListingDetails', { listingId: IDS.listing }), step(1, 'GetFabListingDetails', { listingId: IDS.listing }, { cursorFrom: 0 })])), /same paged tool/, 'unpaged tool');
+  refusedRun(runAdapter(forged([step(0, 'SearchFabListings', {}), step(1, 'SearchFabListings', { cursor: 'mine' }, { cursorFrom: 0 })])), /must not also pass cursor/, 'cursor and cursorFrom');
+  refusedRun(runAdapter(forged([step(0, 'SearchFabListings', {}, { cursorFrom: 0 })])), /earlier call/, 'self');
+  refusedRun(runAdapter(forged([step(0, 'SearchFabListings', {}), step(1, 'SearchFabListings', {}, { cursorFrom: true })])), /earlier call/, 'boolean');
+  refusedRun(runAdapter(forged([{ index: 0, tool: 'SearchFabListings', args: { bFreeOnly: true }, input: '{"bFreeOnly":1}' }])), /input and args differ/, '1 is not true');
+  refusedRun(runAdapter(forged([{ index: 0, tool: 'SearchFabListings', args: { count: 2 }, input: '{"count":2.5}' }])), /input and args differ/, 'number values');
+});
+
+test('adapter: the editor stays open only once an install was handed off or is still pending; a refused or raising install quits', (t) => {
+  const plan = buildStampedPlan([{ tool: 'InstallFabListing', args: { listingId: IDS.listing, assetFormat: 'glb' } }]).plan;
+  const started = runAdapter(plan, { answers: { InstallFabListing: answer(installStarted()) } });
+  if (!started) return t.skip(NO_PYTHON);
+  assert.deepEqual([started.quit, started.report.editorStaysOpen, started.report.calls[0].complete], [false, true, true]);
+  const running = runAdapter(plan, { answers: { InstallFabListing: answer(installAlreadyRunning()) } });
+  assert.deepEqual([running.quit, running.report.editorStaysOpen], [false, true]);
+  const pending = runAdapter(plan, { answers: { InstallFabListing: { mode: 'pending' } }, env: { FAB_DRIVER_CALL_TIMEOUT: '2' } });
+  assert.deepEqual([pending.quit, pending.report.editorStaysOpen, pending.report.calls[0].timedOut], [false, true, true]);
+  const refusedByEngine = runAdapter(plan, { answers: { InstallFabListing: { error: 'listingId must be copied unchanged from a search result.', value: '' } } });
+  assert.deepEqual([refusedByEngine.quit, refusedByEngine.report.editorStaysOpen, refusedByEngine.calls.length], [true, false, 1]);
+  const choose = runAdapter(plan, { answers: { InstallFabListing: answer(installChooseFile()) } });
+  assert.deepEqual([choose.quit, choose.report.editorStaysOpen], [true, false], 'choose-file starts nothing');
+  const raised = runAdapter(plan, { answers: { InstallFabListing: { mode: 'raise' } } });
+  assert.deepEqual([raised.quit, raised.report.editorStaysOpen, raised.tickLeft], [true, false, false]);
+  assert.match(raised.report.error, /execute_tool raised/);
+  const none = runAdapter(plan, { answers: { InstallFabListing: { mode: 'none' } } });
+  assert.deepEqual([none.quit, none.report.editorStaysOpen, none.report.calls[0].noResult], [true, false, true]);
+  // A read-only plan quits after its last call.
+  const reads = runAdapter(buildStampedPlan([{ tool: 'SearchFabListings', args: {} }]).plan, { answers: READ_ANSWERS });
+  assert.deepEqual([reads.quit, reads.report.editorStaysOpen], [true, false]);
 });

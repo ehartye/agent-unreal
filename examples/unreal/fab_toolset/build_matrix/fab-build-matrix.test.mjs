@@ -68,6 +68,9 @@ test('receiptPlugins reads BuildPlugins, and returns undefined for a missing or 
   assert.equal(receiptPlugins(receipt(['Fab', 'ToolsetRegistry'])).ToolsetRegistry, true);
   assert.equal(receiptPlugins(''), undefined);
   assert.equal(receiptPlugins('{not json'), undefined);
+  // JSON that is not a receipt object is unreadable, never a throw.
+  for (const text of ['null', '5', '"x"', '[]']) assert.equal(receiptPlugins(text), undefined, text);
+  assert.deepEqual(receiptPlugins('{"Plugins":[null]}').explicitPlugins, []);
 });
 
 const manifest = (modules) => '\uFEFF' + JSON.stringify({ IsGameTarget: false, Modules: ['Core', 'FabMatrixProbe', ...modules].map((Name) => ({ Name })) });
@@ -78,6 +81,8 @@ test('uhtModules reads the module graph from the UHT manifest, and returns undef
   assert.equal(uhtModules(manifest(['FabMatrixProbe'])).Fab, false);
   assert.equal(uhtModules(''), undefined);
   assert.equal(uhtModules('{'), undefined);
+  for (const text of ['null', '5', '[]']) assert.equal(uhtModules(text), undefined, text);
+  assert.deepEqual(uhtModules('{"Modules":[null]}'), { moduleCount: 1, Fab: false, ToolsetRegistry: false });
 });
 
 test('judgeBuild needs exit 0, the compile and link lines, the binary and the expected plugin and module sets to say built', () => {
@@ -98,6 +103,10 @@ test('judgeBuild needs exit 0, the compile and link lines, the binary and the ex
   const failed = judgeBuild({ ...ok, build: { exit: 6 }, parsed: { errorLines: ['error LNK2019'] } });
   assert.deepEqual(failed, { verdict: 'failed', reasons: ['UBT exit 6', 'error LNK2019'] });
   assert.equal(judgeBuild({ ...ok, build: { exit: null, timedOut: true } }).verdict, 'inconclusive');
+  // No exit code without a timeout (the process never started, or was killed): nothing says UBT failed, so never "failed".
+  const noExit = judgeBuild({ ...ok, build: { exit: null, timedOut: false } });
+  assert.deepEqual(noExit, { verdict: 'inconclusive', reasons: ['no exit code (null): the build did not run to an exit'] });
+  assert.match(summarizeFinding([{ config: 'b', target: 'Editor', exit: null, ...noExit }]), /^inconclusive: b Editor/);
   assert.equal(judgeBuild({ ...ok, expect: undefined, plugins: receiptPlugins(receipt([])) }).verdict, 'built');
 });
 

@@ -155,7 +155,7 @@
   },
   "cleanup": {
     "editorExit": 0,
-    "editorSeconds": 20,
+    "editorSeconds": 19,
     "timedOut": false,
     "projectRemoved": true,
     "kept": false,

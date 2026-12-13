@@ -10,11 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TOOL_NAMES } from './fab-driver-checks.mjs';
 import { IDS, SELLER_TEXT, installStarted, listingsPage, sellersPage, wrap } from './fab-driver-fixtures.mjs';
-import { buildStampedPlan } from './fab-driver-plan.mjs';
+import { buildStampedPlan, editorEnv } from './fab-driver-plan.mjs';
 import { runtimeTools } from './fab-probe-checks.mjs';
 import {
-  CLI_RECEIPT_SCHEMA, EXIT, buildCliReceipt, checkProject, dryRunOutput, keepsEditorOpen, ownArgText, parseCliArgs, redactCliArgs,
-  runExitCode, runRecords,
+  CLI_RECEIPT_SCHEMA, DRY_RUN_SCHEMA, EXIT, RUN_SCHEMA, buildCliReceipt, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen,
+  outputPathProblem, ownArgText, parseCliArgs, redactCliArgs, runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
 
 const CLI = join(import.meta.dirname, 'fab_driver.mjs');
@@ -73,10 +73,57 @@ test('checkProject needs PythonScriptPlugin and ToolsetRegistry enabled and Fab 
   assert.match(checkProject('[]').errors[0], /not a JSON object/);
 });
 
-test('only a plan with InstallFabListing keeps the editor open', () => {
-  assert.equal(keepsEditorOpen(buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'FabSignIn', args: {} }]).plan), false);
-  assert.equal(keepsEditorOpen(buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'install_fab_listing', args: INSTALL }]).plan), true);
+test('checkProject counts only a literal Enabled true, refuses a plugin listed twice, and honours platform and target lists', () => {
+  const base = [{ Name: 'PythonScriptPlugin', Enabled: true }, { Name: 'ToolsetRegistry', Enabled: true }];
+  const check = (...extra) => checkProject(JSON.stringify({ Plugins: [...base, ...extra] }));
+  // Fab: any entry whose Enabled is not literally true disables it; no entry leaves it on by default.
+  for (const Enabled of [0, 'false', null, 'true', 1]) {
+    const r = check({ Name: 'Fab', Enabled });
+    assert.equal(r.ok, false, JSON.stringify(Enabled));
+    assert.equal(r.plugins.Fab, false);
+    assert.match(r.errors[0], /disables Fab/);
+  }
+  assert.equal(check({ Name: 'Fab' }).ok, false, 'an entry without Enabled');
+  assert.equal(check().plugins.Fab, true);
+  // A required plugin with a non-boolean Enabled is not enabled.
+  assert.equal(checkProject(JSON.stringify({ Plugins: [{ Name: 'PythonScriptPlugin', Enabled: true }, { Name: 'ToolsetRegistry', Enabled: 'true' }] })).ok, false);
+  // Listed twice (names compare ignoring case): ambiguous, refused whichever entry comes first.
+  const dup = check({ Name: 'toolsetregistry', Enabled: false });
+  assert.equal(dup.ok, false);
+  assert.match(dup.errors.join(' '), /lists ToolsetRegistry 2 times; which entry applies is ambiguous/);
+  assert.match(check({ Name: 'Fab', Enabled: true }, { Name: 'FAB', Enabled: true }).errors.join(' '), /lists Fab 2 times/);
+  // Platform and target lists, as FPluginReferenceDescriptor reads them (the deprecated names too).
+  const withLists = (lists) => checkProject(JSON.stringify({ Plugins: [base[0], { ...base[1], ...lists }] }));
+  for (const lists of [{ PlatformDenyList: ['Win64'] }, { BlacklistPlatforms: ['Win64'] }, { PlatformAllowList: ['Linux'] }, { HasExplicitPlatforms: true },
+    { TargetAllowList: ['Game'] }, { TargetDenyList: ['Editor'] }, { WhitelistTargets: ['Program'] }]) {
+    const r = withLists(lists);
+    assert.equal(r.ok, false, JSON.stringify(lists));
+    assert.match(r.errors[0], /does not enable ToolsetRegistry for the Win64 editor/, JSON.stringify(lists));
+  }
+  for (const lists of [{ PlatformAllowList: ['Win64'] }, { PlatformDenyList: ['Linux'] }, { TargetAllowList: ['Editor'] }, { HasExplicitPlatforms: true, PlatformAllowList: ['Win64'] }]) {
+    assert.equal(withLists(lists).ok, true, JSON.stringify(lists));
+  }
+  assert.match(check({ Name: 'Fab', Enabled: true, PlatformDenyList: ['Win64'] }).errors[0], /disables Fab \(its platform deny list names Win64\)/);
+});
+
+test('only a plan with InstallFabListing may keep the editor open, and only when the adapter says it did', () => {
+  const reads = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'FabSignIn', args: {} }]).plan;
+  const installs = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'install_fab_listing', args: INSTALL }]).plan;
+  assert.equal(keepsEditorOpen(reads), false);
+  assert.equal(keepsEditorOpen(installs), true);
   assert.equal(keepsEditorOpen(null), false);
+  // The adapter keeps the editor open only once an install was handed off; a refused or failed install makes it quit, and then the
+  // runner waits for the exit like any other run.
+  assert.equal(expectsEditorOpen(installs, { editorStaysOpen: true }), true);
+  for (const report of [{ editorStaysOpen: false }, { editorStaysOpen: 'true' }, {}, undefined]) assert.equal(expectsEditorOpen(installs, report), false, JSON.stringify(report));
+  assert.equal(expectsEditorOpen(reads, { editorStaysOpen: true }), false, 'a read-only plan never leaves the editor open');
+});
+
+test('the editor environment drops every FAB_DRIVER_* variable the caller has, in any case, and sets only the runner\'s', () => {
+  const env = editorEnv({ PATH: 'p', FAB_DRIVER_KEEP_OPEN: '1', fab_driver_plan: 'theirs', FAB_DRIVER_CALL_TIMEOUT: '9999', OTHER_FAB_DRIVER: 'kept' },
+    { FAB_DRIVER_PLAN: 'mine', FAB_DRIVER_REPORT: 'r', FAB_DRIVER_CALL_TIMEOUT: 60, FAB_DRIVER_SKIP: undefined });
+  assert.deepEqual(env, { PATH: 'p', OTHER_FAB_DRIVER: 'kept', FAB_DRIVER_PLAN: 'mine', FAB_DRIVER_REPORT: 'r', FAB_DRIVER_CALL_TIMEOUT: '60' });
+  assert.deepEqual(editorEnv(undefined), {});
 });
 
 test('the stamped plan admits all six tools for the general driver and still refuses an invalid request', () => {
@@ -93,17 +140,65 @@ test('records follow the plan; exit 0 only when every record is ok, and install-
   const report = { calls: [raw(0, listingsPage()), raw(1, installStarted())] };
   const records = runRecords(plan, report);
   assert.deepEqual(records.map((r) => r.state), ['ok', 'install-started']);
-  assert.equal(runExitCode({ report, records }), EXIT.notAllOk);
+  const quit = { exit: 0, timedOut: false, spawnError: null, staysOpen: false };
+  assert.equal(runExitCode({ report, records, editor: quit }), EXIT.notAllOk);
   const readsOnly = { plan: buildStampedPlan([{ tool: 'SearchFabListings', args: {} }]).plan };
   const okRecords = runRecords(readsOnly.plan, { calls: [raw(0, listingsPage())] });
-  assert.equal(runExitCode({ report: { calls: [] }, records: okRecords }), EXIT.ok);
-  assert.equal(runExitCode({ report: { refused: 'x' }, records: okRecords }), EXIT.notAllOk);
-  assert.equal(runExitCode({ report: { error: 'Traceback' }, records: okRecords }), EXIT.notAllOk);
-  assert.equal(runExitCode({ report: undefined, records: okRecords }), EXIT.notAllOk);
-  assert.equal(runExitCode({ report: {}, records: [] }), EXIT.notAllOk);
+  assert.equal(runExitCode({ report: { calls: [] }, records: okRecords, editor: quit }), EXIT.ok);
+  assert.equal(runExitCode({ report: { refused: 'x' }, records: okRecords, editor: quit }), EXIT.notAllOk);
+  assert.equal(runExitCode({ report: { error: 'Traceback' }, records: okRecords, editor: quit }), EXIT.notAllOk);
+  assert.equal(runExitCode({ report: undefined, records: okRecords, editor: quit }), EXIT.notAllOk);
+  assert.equal(runExitCode({ report: {}, records: [], editor: quit }), EXIT.notAllOk);
   // A call the report does not hold (no report, a crash, a timeout) is incomplete, never ok.
   assert.deepEqual(runRecords(plan, undefined).map((r) => r.state), ['incomplete', 'incomplete']);
   assert.deepEqual(runRecords(plan, { calls: [raw(0, listingsPage()), { index: 1, tool: 'InstallFabListing', complete: false, error: '', value: '', timedOut: true }] }).map((r) => r.state), ['ok', 'incomplete']);
+  // A report entry that contradicts itself or the plan is never taken as a result.
+  assert.deepEqual(runRecords(plan, { calls: [raw(0, listingsPage(), { timedOut: true }), raw(1, installStarted(), { noResult: true })] }).map((r) => r.state), ['incomplete', 'incomplete']);
+  assert.deepEqual(runRecords(readsOnly.plan, { calls: [{ ...raw(0, listingsPage()), tool: 'InstallFabListing' }] }).map((r) => r.state), ['incomplete']);
+});
+
+test('the run exits non-zero when the editor timed out, failed to start or exited non-zero, even with every record ok', () => {
+  const { plan } = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }]);
+  const report = { calls: [{ index: 0, tool: 'SearchFabListings', args: {}, complete: true, error: '', value: wrap(listingsPage()) }] };
+  const records = runRecords(plan, report);
+  assert.deepEqual(records.map((r) => r.state), ['ok']);
+  const code = (editor) => runExitCode({ report, records, editor });
+  assert.equal(code({ exit: 0, timedOut: false, spawnError: null, staysOpen: false }), EXIT.ok);
+  assert.equal(code({ exit: null, timedOut: true, spawnError: null, staysOpen: false }), EXIT.notAllOk, 'timed out');
+  assert.equal(code({ exit: 0, timedOut: true, spawnError: null, staysOpen: false }), EXIT.notAllOk, 'timed out, whatever the exit');
+  assert.equal(code({ exit: null, timedOut: false, spawnError: 'spawn ENOENT', staysOpen: false }), EXIT.notAllOk, 'failed to spawn');
+  assert.equal(code({ exit: 3, timedOut: false, spawnError: null, staysOpen: false }), EXIT.notAllOk, 'non-zero editor exit');
+  assert.equal(code({ exit: -1073741819, timedOut: false, spawnError: null, staysOpen: false }), EXIT.notAllOk, 'crash exit');
+  assert.equal(code({ exit: null, timedOut: false, spawnError: null, staysOpen: false }), EXIT.notAllOk, 'no exit and not left open');
+  // No exit is fine only for an editor legitimately left open after an install was handed off.
+  assert.equal(code({ exit: null, timedOut: false, spawnError: null, staysOpen: true }), EXIT.ok);
+  assert.equal(code(undefined), EXIT.notAllOk, 'no editor facts');
+});
+
+test('--report and --logs never point at the project file, its Content, Config, Source or Plugins, or a file this driver did not write', () => {
+  const root = ['D:', 'Work', 'Game'].join('\\');
+  const uproject = `${root}\\Game.uproject`;
+  const problem = (path, kind = 'report', existing = null) => outputPathProblem({ path, uproject, kind, existing });
+  assert.match(problem(uproject), /may not be a \.uproject file/);
+  assert.match(problem(uproject.toLowerCase().replace(/\\/g, '/'), 'logs'), /is the project's \.uproject/);
+  assert.match(problem(`${root}\\Other.uproject`), /may not be a \.uproject file/);
+  for (const folder of ['Content', 'Config', 'Source', 'Plugins']) {
+    assert.match(problem(`${root}\\${folder}\\run.json`), new RegExp(`inside the project's ${folder} folder`));
+    assert.match(problem(`${root}/${folder.toUpperCase()}/logs`, 'logs'), new RegExp(`inside the project's ${folder} folder`));
+    assert.match(problem(`${root}\\${folder}`, 'logs'), new RegExp(`inside the project's ${folder} folder`));
+  }
+  assert.equal(problem(`${root}\\Saved\\run.json`), null, 'a new file elsewhere in the project is fine');
+  assert.equal(problem(`${root}\\ContentExtra\\run.json`), null, 'only the folder itself, not a name that starts the same');
+  // An existing file is overwritten only when it is an earlier output of this driver.
+  assert.match(problem('E:\\notes.txt', 'report', { isDirectory: false, text: 'my notes' }), /not an earlier output of this driver/);
+  assert.match(problem('E:\\x.json', 'report', { isDirectory: false, text: '{"schema":"something-else"}' }), /not an earlier output/);
+  assert.equal(problem('E:\\run.json', 'report', { isDirectory: false, text: JSON.stringify({ schema: RUN_SCHEMA }) }), null);
+  assert.equal(problem('E:\\dry.json', 'report', { isDirectory: false, text: `\uFEFF${JSON.stringify({ schema: DRY_RUN_SCHEMA })}` }), null);
+  assert.match(problem('E:\\dir', 'report', { isDirectory: true }), /existing folder/);
+  assert.match(problem('E:\\file', 'logs', { isDirectory: false, text: '' }), /existing file, not a folder/);
+  assert.equal(problem('E:\\logs', 'logs', { isDirectory: true }), null);
+  // With no project (a dry run without --project) the existing-file rule still holds.
+  assert.match(outputPathProblem({ path: 'E:\\Game.uproject', kind: 'report' }), /\.uproject/);
 });
 
 test('the receipt keeps states and page structure, redacts seller names and cursors, and carries no result or seller text', () => {
@@ -115,6 +210,20 @@ test('the receipt keeps states and page structure, redacts seller names and curs
   const run = { exitCode: 0, planDigest: plan.validation.digest, editor: { launched: true, exit: 0, seconds: 20, timedOut: false, staysOpen: false },
     adapter: { engineVersion: '5.8', isToolsetRegistered: true, schemaToolNames: [], error: `${home}\\x` }, engineInfo: { buildVersion: '5.8', fabVersion: '0.0.23' }, records };
   const receipt = buildCliReceipt({ run, dryRuns: [{ request: [{ tool: 'InstallFabListing', args: INSTALL }], output: dryRunOutput([{ tool: 'InstallFabListing', args: INSTALL }]) }], meta: { date: '2026-12-13' } });
+  // Arguments, the precondition, dry-run requests and refusals and page fields are sanitised and ASCII like everything else.
+  const leaky = buildCliReceipt({
+    run: { ...run, adapter: { ...run.adapter, error: null }, precondition: { ok: false, errors: [`no .uproject at ${home}\\P.uproject`] },
+      records: runRecords(buildStampedPlan([{ tool: 'SearchFabListings', args: { keywords: `${home}\\k` } }]).plan,
+        { calls: [{ index: 0, tool: 'SearchFabListings', args: { keywords: `${home}\\k` }, complete: true, error: '', value: wrap({ query: 'q', results: [{ listingId: 'na\u00efve', listingType: 't\u00ffpe' }] }) }] }) },
+    dryRuns: [{ request: [{ tool: 'GetFabListingDetails', args: { listingId: home } }], output: dryRunOutput([{ tool: 'GetFabListingDetails', args: { listingId: home } }]) }],
+    meta: { command: [`${home}\\node.exe`] },
+  });
+  const leakyText = JSON.stringify(leaky);
+  assert.ok(!/someone/i.test(leakyText), leakyText);
+  assert.ok(/^[\x20-\x7e]*$/.test(leakyText), 'ASCII only');
+  assert.equal(leaky.execute.records[0].arguments.keywords, '<home>\\k');
+  assert.deepEqual(leaky.execute.records[0].page.listingIds, ['na?ve']);
+  assert.deepEqual(leaky.execute.records[0].page.listingTypes, { 't?pe': 1 });
   assert.equal(receipt.schema, CLI_RECEIPT_SCHEMA);
   assert.deepEqual(receipt.execute.records.map((r) => [r.tool, r.state, r.success, r.seconds]), [['SearchFabListings', 'ok', true, 0.7], ['SearchFabSellers', 'ok', true, 0.7]]);
   assert.deepEqual(receipt.execute.records[1].arguments, { sellerName: { present: true, length: 'Synthetic Seller'.length }, count: 2 });
@@ -168,6 +277,34 @@ test('the CLI refuses before launch: a refused request, a project without the pl
   const usage = cli(['--execute', '--call', 'SearchFabListings']);
   assert.equal(usage.status, EXIT.refused);
   assert.match(usage.stderr, /--execute needs --engine/);
+});
+
+test('the CLI refuses a --report that would overwrite the .uproject or a file it did not write, before writing anything', (t) => {
+  const dir = tempDir(t);
+  const project = uprojectWith(dir, [['PythonScriptPlugin', true], ['ToolsetRegistry', true]]);
+  const before = readFileSync(project, 'utf8');
+  for (const args of [
+    ['--call', 'SearchFabListings', '--execute', '--engine', join(dir, 'no-engine'), '--project', project, '--report', project],
+    ['--call', 'SearchFabListings', '--report', project],
+    ['--call', 'SearchFabListings', '--execute', '--engine', join(dir, 'no-engine'), '--project', project, '--logs', join(dir, 'Content', 'logs')],
+  ]) {
+    const r = cli(args);
+    assert.equal(r.status, EXIT.refused, r.stderr);
+    assert.match(r.stderr, /refused, nothing launched or written/);
+    assert.equal(JSON.parse(r.stdout).launched, false);
+  }
+  assert.equal(readFileSync(project, 'utf8'), before, 'the .uproject is untouched');
+  assert.equal(existsSync(join(dir, 'Content')), false, 'no logs folder was created in Content');
+  const notes = join(dir, 'notes.json');
+  writeFileSync(notes, '{"mine":true}');
+  const r = cli(['--call', 'SearchFabListings', '--report', notes]);
+  assert.equal(r.status, EXIT.refused);
+  assert.equal(readFileSync(notes, 'utf8'), '{"mine":true}');
+  // An earlier report of this driver may be overwritten.
+  const earlier = join(dir, 'dry.json');
+  assert.equal(cli(['--call', 'SearchFabListings', '--report', earlier]).status, EXIT.ok);
+  assert.equal(cli(['--call', 'SearchFabSellers', '--args', '{"sellerName":"abc"}', '--report', earlier]).status, EXIT.ok);
+  assert.deepEqual(JSON.parse(readFileSync(earlier, 'utf8')).calls.map((c) => c.tool), ['SearchFabSellers']);
 });
 
 test('the committed CLI receipt shows the native run: both no-sign-in searches recorded, and the install dry run launched nothing', () => {
