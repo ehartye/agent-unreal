@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 import { OPERATIONS, verifyIdentity } from './lib/unreal-run/contracts.mjs';
 import { runContainedProcess, loadConfiguration, operationCommand, temporaryEvidence, writeJson } from './lib/unreal-run/controller.mjs';
-import { sourceIdentity, collectIdentity, verifyArtifactFiles } from './lib/unreal-run/identity.mjs';
+import { sourceInventory, collectIdentity, verifyArtifactFiles } from './lib/unreal-run/identity.mjs';
 import { join, dirname } from 'node:path';
+
+export function formatVerificationErrors(identity, verification) {
+  return [...new Set([...(identity?.errors ?? []), ...(verification?.errors ?? [])])];
+}
 
 export function parseArguments(argv) {
   if (!argv.length || argv[0] === '--help' || argv[0] === '-h') return { help: true };
@@ -31,16 +35,17 @@ export async function main(argv = process.argv.slice(2)) {
   const admin = ['status', 'clear-stale'].includes(o.operation);
   const command = admin ? {} : operationCommand(o.operation, config, o.arguments);
   const evidence = o.evidence ?? temporaryEvidence(o.operation);
-  const source = ['build', 'package'].includes(o.operation) ? sourceIdentity(config) : null;
+  const baseline = ['build', 'package'].includes(o.operation) ? sourceInventory(config) : null;
+  const source = baseline?.identity ?? null;
   const result = await runContainedProcess({ ...command, archiveRequest: o.archiveRequest, operation: o.operation, action: admin ? o.operation : 'run', evidence, timeoutMs: Number(o.timeout ?? 30) * 1000, waitMs: Number(o.wait ?? 60) * 1000, cwd: config ? dirname(config.project) : process.cwd(), onDiagnostic: text => process.stderr.write(text) });
   let code = result.exitCode;
   if (source) {
-    const identity = collectIdentity(config, source, result);
+    const identity = collectIdentity(config, source, result, { baseline });
     writeJson(join(evidence, 'identity.json'), identity);
     const verification = verifyIdentity(identity, result.lifecycle);
     const artifactVerification = verifyArtifactFiles(identity);
     verification.errors.push(...artifactVerification.errors); verification.valid &&= artifactVerification.valid;
-    if (!verification.valid) { console.error(verification.errors.join('; ')); code = 74; }
+    if (!verification.valid) { console.error(formatVerificationErrors(identity, verification).join('; ')); code = 74; }
   }
   if (admin) process.stdout.write(result.output);
   else console.log(JSON.stringify({ operation: o.operation, exitCode: code, evidence: result.evidence, validation: result.validation }));

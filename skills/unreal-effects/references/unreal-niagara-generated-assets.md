@@ -32,3 +32,9 @@ Written for Unreal 5.8. A [tested] line ran in [`nts_probe.mjs`](../../../exampl
 - [tested] 2026-10-29: on those two copies `set_variable_static_mesh` (a cone) ran with no error, and the next shot drew the slot's cube, within about 550 pixels of the control's. The call did not swap the drawn mesh in this scene, and the cause was not found in three runs. The mesh route that works is `SetRendererData` with `Meshes[0].mesh`.
 - [tested] `override_system_user_variable_static_mesh` on the copy with the unbound object parameter ran without an error and the system still emitted (80 particles): a clean return does not show that a mesh was bound.
 - [general] Smallest next experiment: bind a slot to a Static Mesh parameter in the editor UI, read its `meshParameterBinding` back for the real index, and test `set_variable_static_mesh` there.
+
+## Fluid template user-parameter defaults
+
+- [general] On `NiagaraFluids` templates such as `Grid3D_Flip_Pool`, calling `NiagaraComponent.set_variable_*` (for example `set_variable_float` or `set_variable_vec3`) in a headless commandlet before saving a level did not persist overrides over the template's user-parameter defaults.
+- [documented] To change user-parameter defaults persistently on a copied system asset from Python, duplicate or create a project copy of the template system and edit system-level user parameters with `NiagaraToolset_System.AddUserVariables` and `GetUserVariables` (`NiagaraToolsets`, wrapping `UNiagaraExternalEditUtilities`) before saving.
+- [general] Live fluid rendering of the `AddUserVariables` / `GetUserVariables` override path on `Grid3D_Flip_Pool` was not re-run here; verify with a simulation-cache or rendering-editor capture on the copied system.

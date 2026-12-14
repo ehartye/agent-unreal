@@ -683,3 +683,29 @@ test('the command line exits 2 on bad usage', () => {
   assert.equal(run2('--engine', root, '--max', 'many', 'x'), 2);
   assert.equal(run2('--engine', root, '--root', 'Engine/../..', 'x'), 2);
 });
+
+test('Engine/Plugins/Fab is included in DEFAULT_ROOTS and searched by default when present without breaking absent installs', async (t) => {
+  assert.ok(DEFAULT_ROOTS.includes('Engine/Plugins/Fab'));
+  const absent = await find('w.Widget.Ghost');
+  assert.match(absent.miss, /Engine\/Plugins\/Fab \(not present\)/);
+
+  const fabRoot = mkdtempSync(join(tmpdir(), 'engine-source-fab-'));
+  t.after(() => rmSync(fabRoot, { recursive: true, force: true }));
+  const files = {
+    'Engine/Plugins/Fab/Fab.uplugin': '{ "FileVersion": 3, "Modules": [{ "Name": "FabToolset", "Type": "Editor" }] }\n',
+    'Engine/Plugins/Fab/Source/FabToolset/FabToolset.Build.cs': 'public class FabToolset : ModuleRules { }\n',
+    'Engine/Plugins/Fab/Source/FabToolset/Public/FabToolset.h': '#pragma once\nclass UFabToolset\n{\npublic:\n\tstatic void InstallFabListing();\n};\n',
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    const full = join(fabRoot, ...rel.split('/'));
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, text);
+  }
+  const mod = await run({ engine: fabRoot, query: 'FabToolset' });
+  assert.equal(mod.found, true);
+  assert.equal(mod.results[0].build, 'Engine/Plugins/Fab/Source/FabToolset/FabToolset.Build.cs');
+  assert.equal(mod.results[0].plugin, 'Engine/Plugins/Fab/Fab.uplugin');
+  const sym = await run({ engine: fabRoot, query: 'InstallFabListing' });
+  assert.equal(sym.found, true);
+  assert.equal(sym.results[0].path, 'Engine/Plugins/Fab/Source/FabToolset/Public/FabToolset.h');
+});

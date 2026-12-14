@@ -1,7 +1,7 @@
 ---
 name: unreal-mutable
 description: "Choose and drive Mutable in Unreal Engine 5.8, Epic's runtime character customization: Customizable Objects, Instances and parameters, the actor component, compiling from a script, and what Python can and cannot author. Not for building a MetaHuman (use unreal-metahuman), animating a character (unreal-animation), importing a model (use unreal-import) or making the parts (mesh-build and mesh-tool-selection in agent-meshes)."
-when_to_use: "Use when asked to swap a character's parts at runtime, such as hats, outfits, hair or body shapes; to build, compile or inspect a Customizable Object or an Instance; to set a Mutable parameter or show each variant; whether a Mutable compile can run headless or from a script; why a compile hangs, runs long or needs a lot of memory; or about a Mutable bug such as a child object compiled from a disabled Game Feature."
+when_to_use: "Use when asked about runtime outfits or swapping a character's hats, clothing, gear, meshes, materials or body shapes; to swap cosmetic parts at runtime; to build, compile or inspect a Customizable Object or an Instance; to set a Mutable parameter or show each variant; whether a Mutable compile can run headless or from a script; why a compile hangs, takes too long or exhausts RAM; or about a Mutable compile bug or disabled child object."
 ---
 
 # Customizing a character at runtime with Mutable

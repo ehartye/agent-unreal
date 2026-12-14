@@ -2,7 +2,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -64,4 +64,25 @@ test('production lock overrides and unsafe no-lock commands refuse before dispat
   const args = ['node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'bad')`];
   assert.equal(wrapped(f, args, { ENGINE_LOCK_NAME: 'another-lock' }).status, 2);
   assert.equal(wrapped(f, ['--no-lock', ...args]).status, 2); assert.equal(existsSync(marker), false);
+});
+test('auto-created temp evidence is removed on clean exit and retained on failure or ENGINE_LOCK_KEEP_EVIDENCE=1', { skip }, () => {
+  const f = fixture();
+  const isolatedTmp = join(f.root, 'tmp'); mkdirSync(isolatedTmp, { recursive: true });
+  const envBase = { ENGINE_LOCK_EVIDENCE: '', TEMP: isolatedTmp, TMP: isolatedTmp, TMPDIR: isolatedTmp };
+  const compatDirs = () => readdirSync(isolatedTmp).filter(name => name.startsWith('unreal-run-compat-'));
+
+  const clean = wrapped(f, ['node', '--version'], envBase);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.deepEqual(compatDirs(), []);
+  assert.doesNotMatch(clean.stderr, /Engine launcher evidence:/);
+
+  const kept = wrapped(f, ['node', '--version'], { ...envBase, ENGINE_LOCK_KEEP_EVIDENCE: '1' });
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.equal(compatDirs().length, 1);
+  assert.match(kept.stderr, /Engine launcher evidence:/);
+
+  const failed = wrapped(f, ['node', '-e', 'process.exit(7)'], envBase);
+  assert.equal(failed.status, 7);
+  assert.equal(compatDirs().length, 2);
+  assert.match(failed.stderr, /Engine launcher evidence:/);
 });

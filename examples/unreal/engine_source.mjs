@@ -22,8 +22,8 @@
 //   module  a bare name with a matching <Name>.Build.cs: that file plus the nearest ancestor .uplugin, or "engine module".
 //   file    a name ending in .h .cpp .inl .cs .uplugin or .ini (or any name given with --kind file): every file with it.
 //
-// Roots: Engine/Source/Runtime, Engine/Source/Editor, Engine/Plugins/FX, Engine/Plugins/Runtime and Engine/Plugins/Experimental,
-// plus any --root. Folders named Intermediate, Binaries, ThirdParty, Saved and Content are skipped below a root (a --root that
+// Roots: Engine/Source/Runtime, Engine/Source/Editor, Engine/Plugins/FX, Engine/Plugins/Runtime, Engine/Plugins/Experimental
+// and Engine/Plugins/Fab, plus any --root. Folders named Intermediate, Binaries, ThirdParty, Saved and Content are skipped below a root (a --root that
 // names one of them searches inside it). Content is read from .h, .cpp and .inl files only, through a pooled async reader.
 //
 // Results go to stdout, notes and a summary to stderr. Paths are relative to the install and use forward slashes.
@@ -34,7 +34,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readEngineVersion, readPin, pinNote } from './engine-version.mjs';
 
-export const DEFAULT_ROOTS = ['Engine/Source/Runtime', 'Engine/Source/Editor', 'Engine/Plugins/FX', 'Engine/Plugins/Runtime', 'Engine/Plugins/Experimental'];
+export const DEFAULT_ROOTS = ['Engine/Source/Runtime', 'Engine/Source/Editor', 'Engine/Plugins/FX', 'Engine/Plugins/Runtime', 'Engine/Plugins/Experimental', 'Engine/Plugins/Fab'];
 // Generated copies (Intermediate), build output, vendored libraries and assets. Folders named Resources or Documentation are not on
 // this list: an engine install keeps real source in them (the Documentation editor module, Launch/Resources/Version.h).
 export const SKIP_DIRS = new Set(['Intermediate', 'Binaries', 'ThirdParty', 'Saved', 'Content']);

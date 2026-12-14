@@ -49,7 +49,13 @@ try {
     assert.deepEqual(readJson(join(root, 'normal-workload.json')).args, ['', 'a b', 'quote"value', 'trailing\\']);
     return { receipt: join(normal.evidence, 'lifecycle.json') };
   });
-  await check('nonzero exit propagation', async () => { const r = await run(options('nonzero', 'exit')); assert.equal(r.exitCode, 7); assert.equal(r.lifecycle.exitCode, 7); assert.equal(r.lifecycle.drain.proved, true); });
+  await check('nonzero exit propagation', async () => {
+    const r = await run(options('nonzero', 'exit')); assert.equal(r.exitCode, 7); assert.equal(r.lifecycle.exitCode, 7); assert.equal(r.lifecycle.drain.proved, true);
+    const neg = await run(options('nonzero-negative', 'negative-exit'));
+    assert.equal(neg.exitCode | 0, -1); assert.equal(neg.lifecycle.exitCode, -1); assert.equal(neg.lifecycle.drain.proved, true);
+    assert.deepEqual(neg.lifecycle.errors, []);
+    assert.equal(readJson(join(neg.evidence, 'workload-result.json')).exitCode, -1);
+  });
   await check('timeout drains owned descendants', async () => { const r = await run({ ...options('timeout', 'long'), timeoutMs: 700 }); assert.equal(r.exitCode, 74); assert.equal(r.lifecycle.timedOut, true); assert.equal(r.lifecycle.drain.proved, true); });
   await check('cancellation drains owned descendants', async () => {
     const o = options('cancel', 'long'); const abort = new AbortController(); const promise = run({ ...o, signal: abort.signal });

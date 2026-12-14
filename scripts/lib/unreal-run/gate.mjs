@@ -43,7 +43,7 @@ try {
   const result = await new Promise(resolve => {
     child.once('spawn', () => put('workload-started.json', { pid: child.pid, requestHash, started }));
     child.once('error', error => resolve({ exitCode: 74, error: error.message }));
-    child.once('exit', (code, signal) => resolve({ exitCode: code ?? 74, signal }));
+    child.once('exit', (code, signal) => resolve({ exitCode: typeof code === 'number' ? (code | 0) : 74, signal }));
   });
   put('workload-result.json', { ...result, requestHash, started, finished: new Date().toISOString() });
   process.exitCode = result.exitCode;

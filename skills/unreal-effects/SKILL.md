@@ -1,7 +1,7 @@
 ---
 name: unreal-effects
 description: "Choose and drive Unreal Engine 5.8 visual effects and physics-driven effects: Niagara particles, fluids and sand, Niagara templates (fire, smoke, explosion) and authoring Niagara systems from Python, Cascade content, Chaos Niagara, and Chaos destruction (fracture, debris, fields). Not for lighting or materials, toon and cel looks on meshes included (use unreal-rendering), character animation (unreal-animation) or importing assets (use unreal-import)."
-when_to_use: "Use when asked to make fire, smoke, sparks, trails, liquid, sand, an explosion or any particle effect; to author, edit, verify or capture a Niagara system, add a renderer to an emitter, set a spawn rate or other stack input, or choose a Niagara template; whether Unreal can do something 'like Niagara'; for an ink, cel or toon look on particles, ribbons or other Niagara output; to convert Cascade content; to break walls or props apart, including a code-built collection without convex hulls that never breaks; or to drive effects from physics or destruction events."
+when_to_use: "Use when asked to author fire, smoke, sparks, trails, liquid, fluids, sand, an explosion or any particle effect; to author, edit, verify or capture a Niagara system, flipbook or mesh particle, add an emitter or set a spawn rate or module input, or choose a Niagara template; whether Unreal can do something 'like Niagara'; for particle or ribbon ink outlines; to convert Cascade content; to fracture walls or props apart, including a code-built Geometry Collection without convex hulls; or to drive effects from physics or destruction events."
 ---
 
 # Choosing an Unreal effects system

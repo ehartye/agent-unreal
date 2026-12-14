@@ -428,12 +428,13 @@ print(json.dumps({"calls": calls, "quit": "QUIT_EDITOR" in console, "tickLeft": 
 `;
 
 /**
- * The system Python 3 for these tests: `python3` first (the POSIX name, PEP 394; GitHub's ubuntu-latest images ship it and may have
- * no `python`), then `python` (the usual Windows name). A candidate counts only when it runs and reports major version 3, so a
- * Windows Store alias stub, which spawns but runs no Python, is passed over. null when neither does: the tests then skip, saying so.
+ * The system Python 3 for these tests: on Windows (`win32`), `python` first (the standard install name, avoiding the Windows
+ * Store `python3` App Execution Alias, which can hang under `spawnSync` without a timeout), then `python3`; elsewhere `python3`
+ * first (the POSIX name, PEP 394; GitHub's ubuntu-latest images ship it and may have no `python`), then `python`. A candidate
+ * counts only when it runs within 5 s and reports major version 3. null when neither does: the tests then skip, saying so.
  */
-const PYTHON = ['python3', 'python'].find((cmd) => {
-  const r = spawnSync(cmd, ['-I', '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true });
+const PYTHON = (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']).find((cmd) => {
+  const r = spawnSync(cmd, ['-I', '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   return r.status === 0 && r.stdout.trim() === '3';
 }) ?? null;
 

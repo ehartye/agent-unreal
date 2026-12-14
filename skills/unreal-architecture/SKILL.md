@@ -1,7 +1,7 @@
 ---
 name: unreal-architecture
 description: "Audit and plan the code and project structure of an Unreal Engine 5.8 project against Epic's documented guidance: module and plugin boundaries, dependency direction, which gameplay framework class or subsystem owns each piece of state, optional features as Game Feature plugins, hard and soft asset references, and C++ structure. Produces an ownership and dependency map, ranked findings and a bounded remediation plan. Not for choosing a gameplay, rendering or effects system (use the domain skills), running tests or profiling (use unreal-quality), or building and packaging (use unreal-native)."
-when_to_use: "Use when asked to review, audit or restructure a project's architecture or module layout; when a Build.cs, circular dependency, include or compile-time question comes up; when unsure where state belongs (game instance, game mode, game state, player state, controller, pawn, subsystem); when splitting a feature into a plugin or Game Feature; when startup loads too much or hard references chain; or to plan a refactor and its order."
+when_to_use: "Use when asked to review, audit or restructure a project's architecture or module layout; when a Build.cs, circular dependency, include or compile-time question comes up; when unsure where state belongs (GameInstance, GameMode, GameState, PlayerState, WorldSubsystem, controller, pawn); when splitting a feature into a plugin or Game Feature; when startup loads too much or hard references chain; or to plan a refactor and its order."
 ---
 
 # Unreal project architecture
@@ -10,8 +10,8 @@ Unreal 5.8. This skill audits how a project's code and content are structured an
 its claims `[documented]` (Epic's 5.8 documentation says it) or `[general]` (a judgement built on it), so a finding can say
 which kind of rule it breaks. Choosing a gameplay, animation, rendering or effects system is the domain skills
 ([unreal-gameplay](../unreal-gameplay/SKILL.md), [unreal-rendering](../unreal-rendering/SKILL.md),
-[unreal-effects](../unreal-effects/SKILL.md)); tests and profiling are [unreal-quality](../unreal-quality/SKILL.md);
-building, running and packaging are [unreal-native](../unreal-native/SKILL.md).
+[unreal-effects](../unreal-effects/SKILL.md)); test strategy and performance measurement audits are [unreal-quality](../unreal-quality/SKILL.md);
+verification suite execution is [unreal-verify](../unreal-verify/SKILL.md); building, running and packaging are [unreal-native](../unreal-native/SKILL.md).
 
 | You are about to | Read |
 |---|---|
@@ -30,10 +30,10 @@ building, running and packaging are [unreal-native](../unreal-native/SKILL.md).
 1. Name the decision or area and when you will stop. A review of one boundary is not an audit of the whole project; do not
    widen it unless a new finding could change the decision.
 2. Inspect before recommending: read the `.uproject`, each `.uplugin` and `Build.cs`, the headers that hold state, and the
-   asset references. Prefer Epic's systems to a new abstraction.
+   asset references. Prefer Epic's built-in Subsystems, DataAssets, Gameplay Tags and Game Features to custom singletons or ad-hoc registries.
 3. Read the reference for each area you touch. Audit with the audit reference, then plan with the remediation reference.
 4. Hand execution to the owner of the detail: engine systems to the domain skills, builds and runs to `unreal-native`,
-   tests and measurements to `unreal-quality`.
+   test strategy and audits to `unreal-quality`, and suite runs to `unreal-verify`.
 
 ## Rules of thumb
 

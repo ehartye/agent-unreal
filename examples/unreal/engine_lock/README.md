@@ -28,7 +28,7 @@ Git Bash users must still set `MSYS_NO_PATHCONV=1` for drive-letter engine argum
 
 `ENGINE_LOCK_TIMEOUT_MIN` is accepted for compatibility and has no effect.
 `ENGINE_RUN_TIMEOUT_SECONDS` bounds the entire probe (default 14400 seconds).
-`ENGINE_LOCK_EVIDENCE` may select a fresh evidence directory. The legacy lock-name override remains unsupported.
+`ENGINE_LOCK_EVIDENCE` may select a fresh evidence directory; when omitted, the auto-created temporary evidence directory is removed after a clean, valid exit unless `ENGINE_LOCK_KEEP_EVIDENCE=1` is set (failures and invalid lifecycles are always retained). The legacy lock-name override remains unsupported.
 
 `--no-lock` is restricted to `node --version` and the bundled
 `examples/unreal/engine_plugins.mjs` filesystem scan. Arbitrary scripts, `node -e`,

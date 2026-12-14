@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 const [mode, output, ...args] = process.argv.slice(2);
 writeFileSync(output, JSON.stringify({ pid: process.pid, args, started: new Date().toISOString() }));
 if (mode === 'exit') process.exit(7);
+if (mode === 'negative-exit') process.exit(-1);
 if (mode === 'rapid') {
   for (let batch = 0; batch < 8; batch++) await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
     const p = spawn(process.execPath, ['-e', 'const {spawn}=require("node:child_process");const c=spawn(process.execPath,["-e","process.exit(0)"],{windowsHide:true,stdio:"ignore"});c.once("exit",()=>process.exit(0));'], { windowsHide: true, stdio: 'ignore' });

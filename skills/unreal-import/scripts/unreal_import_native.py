@@ -59,6 +59,14 @@ def build_pipeline(request, pipeline_folder):
     material = pipeline.get_editor_property('material_pipeline')
     material.set_editor_property('import_materials', options['importMaterials'])
     material.set_editor_property('reuse_existing_materials', False)
+    if options['importMaterials']:
+        try:
+            texture = material.get_editor_property('texture_pipeline')
+        except Exception:
+            texture = None
+        if texture is not None and hasattr(texture, 'import_textures'):
+            texture.set_editor_property('import_textures', True)
+            used['importTextures'] = True
     if not unreal.EditorAssetLibrary.save_loaded_asset(pipeline, only_if_is_dirty=False):
         raise RuntimeError('pipeline save failed')
     return pipeline, used
@@ -133,6 +141,24 @@ def apply_policy(mesh, spec, problems):
         else:
             for index in range(len(mesh.get_editor_property('static_materials'))):
                 mesh.set_material(index, material)
+    if 'materialsBySlot' in spec:
+        slots = list(mesh.get_editor_property('static_materials'))
+        by_name = {}
+        for index, slot in enumerate(slots):
+            by_name.setdefault(str(slot.material_slot_name), []).append(index)
+        for slot_name, mat_path in spec['materialsBySlot'].items():
+            indices = by_name.get(slot_name)
+            if not indices:
+                problems.append('%s: material slot %s does not exist (available: %s)' % (
+                    label, slot_name, list(by_name.keys())))
+                continue
+            material = editor.load_asset(mat_path) if editor.does_asset_exist(mat_path) else None
+            if not isinstance(material, unreal.MaterialInterface):
+                problems.append('%s: material %s for slot %s does not exist or is not a material' % (
+                    label, mat_path, slot_name))
+            else:
+                for index in indices:
+                    mesh.set_material(index, material)
     collision = spec.get('collision')
     double_sided = spec.get('doubleSidedCollision', True if collision else None)
     if collision or double_sided is not None:
@@ -157,7 +183,7 @@ def measure(readback, name, function):
         return None
 
 
-def read_back(mesh, requested, node, renamed_from, read_from):
+def read_back(mesh, requested, node, renamed_from, read_from, include_slot_names=False):
     subsystem = mesh_subsystem()
     readback = {'asset': mesh.get_path_name(), 'requested': requested, 'node': node, 'renamedFrom': renamed_from, 'readFrom': read_from}
     readback['naniteEnabled'] = measure(readback, 'naniteEnabled', lambda: bool(mesh.get_editor_property('nanite_settings').get_editor_property('enabled')))
@@ -178,6 +204,10 @@ def read_back(mesh, requested, node, renamed_from, read_from):
     readback['materialSlots'] = measure(readback, 'materialSlots', lambda: [
         slot.material_interface.get_path_name() if slot.material_interface else None
         for slot in mesh.get_editor_property('static_materials')])
+    if include_slot_names:
+        readback['materialSlotsByName'] = measure(readback, 'materialSlotsByName', lambda: {
+            str(slot.material_slot_name): (slot.material_interface.get_path_name() if slot.material_interface else None)
+            for slot in mesh.get_editor_property('static_materials')})
     readback['hasVertexColors'] = measure(readback, 'hasVertexColors', lambda: bool(subsystem.has_vertex_colors(mesh)))
     readback['uvChannels'] = measure(readback, 'uvChannels', lambda: int(subsystem.get_num_uv_channels(mesh, 0)))
     readback['vertices'] = measure(readback, 'vertices', lambda: int(subsystem.get_number_verts(mesh, 0)))
@@ -225,7 +255,17 @@ def prepare_meshes(request, imported, problems):
 
 def read_back_all(entries):
     fresh, read_from = reload_saved([entry[3] for entry in entries])
-    return [read_back(mesh, entry[0], entry[1], entry[2], read_from) for entry, mesh in zip(entries, fresh)]
+    return [read_back(mesh, entry[0], entry[1], entry[2], read_from, include_slot_names=True) for entry, mesh in zip(entries, fresh)]
+
+
+def read_back_textures(imported):
+    editor = unreal.EditorAssetLibrary
+    textures = []
+    for path in imported:
+        asset = editor.load_asset(path)
+        if isinstance(asset, unreal.Texture2D):
+            textures.append({'asset': asset.get_path_name(), 'name': asset.get_name()})
+    return textures
 
 
 def main(request):
@@ -264,6 +304,7 @@ def main(request):
     if entries is not None:
         # Read after the saves, from the reloaded packages, so the receipt describes what was written.
         report['meshes'] = read_back_all(entries)
+        report['textures'] = read_back_textures(imported)
         report['problems'] = problems
     return report
 

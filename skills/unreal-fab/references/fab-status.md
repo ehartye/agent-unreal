@@ -28,3 +28,8 @@ This page separates what was run natively in this repository on Unreal Engine 5.
 - [general] **Python-route keep-open install lifecycle:** Native signed-in AC3 ran over the Epic MCP server route (`--mcp`); the headless Python-route keep-open install editor close path is unit-tested only.
 - [general] **UEFN Fortnite 43.10 Fab Toolset:** Documented from Epic's release notes only (`[documented]`); no UEFN toolset call has been run in this repository.
 - [general] **Other platforms and engine builds:** Linux, Mac, source-built UE 5.8 engines, Fab 0.0.22, `code_plugin` installs and real `gh repo view` visibility calls have not been run here.
+
+## Known operational caveats and open items
+
+- [general] **Session 0 EOS keychain error (`Result: 2147483647`) and browser isolation:** Non-interactive Session 0 launches (such as SSH or service sessions) hit EOS keychain and browser-isolation errors (`Result: 2147483647`) when invoking `FabSignIn`. Workaround: start an interactive Session 1 editor with `-ModelContextProtocolStartServer`, complete OAuth in the desktop session, and run tool calls against the `--mcp` loopback endpoint (`http://127.0.0.1:8000/mcp`); automated Session 1 helper support remains open.
+- [general] **`fab_driver.mjs` non-auto-flush open item:** Unlike `fab_ac3.mjs --mcp`, `fab_driver.mjs` and the keep-open Python install route do not automatically save dirty `/Game/Fab` packages after async `InstallFabListing` (`bSave = false`); callers must explicitly save `/Game/Fab` before closing the editor for `fab_readback.mjs` to see `.uasset` files on disk until an auto-flush post-install hook is implemented and verified natively.

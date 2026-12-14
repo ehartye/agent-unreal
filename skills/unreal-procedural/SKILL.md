@@ -1,7 +1,7 @@
 ---
 name: unreal-procedural
 description: "Choose and drive Unreal Engine 5.8 procedural world, mesh and audio systems: World Partition and large open worlds, Landscape and Landmass, Water, PCG in the editor and in a running game, Geometry Scripting, the Procedural Mesh Component, MetaSounds, Quartz and Audio Modulation. Not for lighting or rendering (use unreal-rendering), scripting the editor from Python (unreal-editor-scripting), importing fixed assets (use unreal-import) or deciding whether Blender or Unreal should make a mesh (mesh-tool-selection in agent-meshes)."
-when_to_use: "Use when asked to build an open world, a large landscape with rivers, a partitioned map, terrain with caves or overhangs (Mesh Terrain), oceans or lakes; to scatter foliage, props or biomes by rules; when PCG output is missing in a running game; to build or edit meshes from code or at runtime, or a generated mesh sits at the wrong height or rotation; or for parameter-driven procedural audio, Quartz clocks and beat events, or Audio Modulation Control Buses and mixes."
+when_to_use: "Use when asked to build an open world, a large landscape with rivers, a partitioned map, terrain with caves or overhangs (Mesh Terrain), oceans or lakes; to scatter foliage, props or biomes by rules; when PCG output is missing in a running game; to build or edit meshes from code or at runtime, or a generated mesh is placed at the wrong height or rotation; or for parameter-driven procedural audio, Quartz clocks and beat events, or Audio Modulation Control Buses and mixes."
 ---
 
 # Choosing an Unreal procedural system
@@ -29,6 +29,7 @@ Unreal 5.8 on Windows. Pick the feature from the goal, then read that system's r
 
 ## Rules of thumb
 
+- Prefer PCG, World Partition, Geometry Scripting, MetaSounds and Quartz/Audio Modulation over custom scatter loops, manual chunk streaming or ad-hoc audio timers.
 - A Landscape is created by the Open World template or an editor C++ module ([Python to C++ bridge](../unreal-editor-scripting/references/unreal-python-cpp-bridge.md)); Python has no function that creates one.
 - Import a fixed asset (GLB, WAV, sprite atlas) with `unreal-import`. Blender or Unreal for a mesh: `mesh-tool-selection`.
 
