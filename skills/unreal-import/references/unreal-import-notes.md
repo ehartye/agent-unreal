@@ -19,7 +19,10 @@ Built and run in the Unreal [sample scene](../../../docs/sample-scene.md); scrip
   `from` and `to` into it; frame index is not cell index, and durations differ between the copies.
 - The music manifest says `loop: true` but the WAV has no loop metadata. Set looping on the imported asset.
 - Run with `UnrealEditor -RenderOffScreen -ExecCmds="py script.py"`. `-ExecutePythonScript` quits the editor
-  when the script ends and is refused in `-game`. In Git Bash set `MSYS_NO_PATHCONV=1`.
+  when the script ends and is refused in `-game`.
+- In Git Bash (MSYS2), set `MSYS_NO_PATHCONV=1` so Unreal asset paths like `/Game/...` and slash flags are not
+  rewritten into Windows host paths, and convert host paths with `cygpath -m` (forward-slash Windows paths) before
+  passing them to Unreal or import JSON configs instead of POSIX `/c/...` paths.
 - Take a screenshot. Wrong rotation order, scale, facing and pivots only showed up there.
 
 ## Changes between 5.7 and 5.8 (general)

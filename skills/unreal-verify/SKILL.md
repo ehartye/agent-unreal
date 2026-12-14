@@ -1,6 +1,7 @@
 ---
 name: unreal-verify
-description: "Author and run Unreal Engine 5.8 verification suites locally or on a Windows engine host, qualify receipts and compare adoption evidence. Use when asked to write or validate a suite manifest, start/status/cancel/fetch a remote job, investigate an unqualified regression.json, declare an expected replay refusal, or assess suite migration. Not for individual native builds or captures, quality audits, or test strategy."
+description: "Author, validate and run Unreal Engine 5.8 verification suites locally or on a Windows engine host, qualify receipts and compare adoption evidence. Use for declarative suite verification; not for individual native builds or captures (use unreal-native), or quality audits and test strategy (use unreal-quality)."
+when_to_use: "Use when declaring or validating a suite manifest with unreal-verify.mjs, running or fetching an exact-revision remote suite via unreal-remote.mjs, qualifying or troubleshooting an unqualified regression.json receipt, declaring an expected rejected_replay refusal, diagnosing a launcher_pre_dispatch_refusal, or assessing staged consumer adoption."
 ---
 
 # Verification suites

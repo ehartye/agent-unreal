@@ -6,20 +6,48 @@ import { fileURLToPath } from 'node:url';
 import { hash } from './contracts.mjs';
 import { readJson } from './controller.mjs';
 
-export function sourceIdentity(config) {
+export function sourceInventory(config) {
   const git = args => execFileSync('git', ['-C', config.sourceRoot, ...args], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30000 });
   const commit = git(['rev-parse', 'HEAD']).toString().trim();
   const status = git(['status', '--porcelain=v1', '-z']);
   const paths = [...new Set(git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).toString().split('\0').filter(Boolean))].sort();
   const digest = createHash('sha256').update(commit).update(status);
+  const fileHashes = new Map();
   for (const path of paths) {
     const full = resolve(config.sourceRoot, path);
     if (relative(config.sourceRoot, full).startsWith('..') || isAbsolute(relative(config.sourceRoot, full))) throw Error('Source file escapes source root');
     digest.update(path).update('\0');
-    if (existsSync(full) && statSync(full).isFile()) digest.update(hash(readFileSync(full)));
-    else digest.update('<missing>');
+    if (existsSync(full) && statSync(full).isFile()) {
+      const fileHash = hash(readFileSync(full));
+      digest.update(fileHash);
+      fileHashes.set(path, fileHash);
+    } else {
+      digest.update('<missing>');
+      fileHashes.set(path, '<missing>');
+    }
   }
-  return { commit, dirty: status.length !== 0, snapshot: digest.digest('hex'), files: paths.length };
+  return {
+    identity: { commit, dirty: status.length !== 0, snapshot: digest.digest('hex'), files: paths.length },
+    status: status.toString('utf8'),
+    fileHashes,
+  };
+}
+
+export function sourceIdentity(config) {
+  return sourceInventory(config).identity;
+}
+
+function diffSourceInventory(before, after) {
+  const changed = new Set();
+  if (before.identity.commit !== after.identity.commit) changed.add('HEAD');
+  for (const [path, fileHash] of before.fileHashes) {
+    if (!after.fileHashes.has(path) || after.fileHashes.get(path) !== fileHash) changed.add(path);
+  }
+  for (const path of after.fileHashes.keys()) {
+    if (!before.fileHashes.has(path)) changed.add(path);
+  }
+  if (!changed.size && before.status !== after.status) changed.add('git status');
+  return [...changed].sort();
 }
 
 function artifact(file) {
@@ -47,10 +75,16 @@ export function observeToolchain(log) {
   return { compiler: match[1], sdk: match[2], observation: match[0], logSha256: hash(log) };
 }
 
-export function collectIdentity(config, source, result) {
+export function collectIdentity(config, source, result, { baseline } = {}) {
   const receipt = { version: 1, kind: 'unreal-run/identity', operation: result.request.operation, id: result.request.id, requestHash: result.requestHash, source, engine: null, toolchain: null, artifacts: [], complete: false, errors: [] };
   try {
-    if (sourceIdentity(config).snapshot !== source.snapshot) throw Error('Source changed during workload');
+    const current = sourceInventory(config);
+    if (current.identity.snapshot !== source.snapshot) {
+      const changed = baseline ? diffSourceInventory(baseline, current) : [];
+      const limit = 20;
+      const summary = changed.length > limit ? `${changed.slice(0, limit).join(', ')} (+${changed.length - limit} more)` : changed.join(', ');
+      throw Error(summary ? `Source changed during workload: ${summary}` : 'Source changed during workload');
+    }
     const versionPath = join(config.engine, 'Engine/Build/Build.version');
     const executable = join(config.engine, 'Engine/Binaries/Win64/UnrealEditor.exe');
     const version = readJson(versionPath);

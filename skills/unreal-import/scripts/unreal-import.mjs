@@ -52,16 +52,20 @@ function glb(path) {
   const length=data.readUInt32LE(12);if(length%4||length>data.length-20)fail('CONFIG','invalid GLB JSON chunk');
   const doc=JSON.parse(data.subarray(20,20+length).toString('utf8'));
   for(const item of [...doc.buffers??[],...doc.images??[]])if(item.uri&&!item.uri.startsWith('data:'))fail('SELF_CONTAINED_GLB_REQUIRED',item.uri);
-  return hash(data);
+  return {sha256:hash(data),embeddedImages:(doc.images??[]).length};
 }
 const BOOLEAN_OPTIONS=['combineStaticMeshes','combineSkeletalMeshes','importMaterials'];
 const VERTEX_COLORS=['replace','ignore','override'];
-const MESH_KEYS=['node','asset','allowCpuAccess','fullPrecisionUVs','material','collision','doubleSidedCollision','expect'];
-const EXPECT_KEYS=['boundsCm','maxVertices','nanite','fullPrecisionUVs','vertexColors','minUvChannels','collision','doubleSidedCollision'];
+const MESH_KEYS=['node','asset','allowCpuAccess','fullPrecisionUVs','material','materialsBySlot','collision','doubleSidedCollision','expect'];
+const EXPECT_KEYS=['boundsCm','maxVertices','nanite','fullPrecisionUVs','vertexColors','minUvChannels','minTextures','collision','doubleSidedCollision'];
 const COLLISION={'complex-as-simple':'CTF_USE_COMPLEX_AS_SIMPLE'};
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 function boolKey(value,key,label) { if(value[key]!==undefined&&typeof value[key]!=='boolean')fail('CONFIG',`${label}.${key} must be boolean`); }
 function triple(value,label) { if(!Array.isArray(value)||value.length!==3||!value.every(finite))fail('CONFIG',`${label} must be three numbers`); }
+function validateMaterialPath(value,where,destination) {
+  if(typeof value!=='string'||!/^\/(?:Game|Engine)(?:\/[A-Za-z0-9_]+)+$/.test(value))fail('CONFIG',`${where} must be an object path such as /Game/Art/M_Ink`);
+  if(value===destination||value.startsWith(`${destination}/`))fail('CONFIG',`${where} must not be inside the owned destination`);
+}
 function meshPolicy(meshes,options,destination) {
   if(!Array.isArray(meshes)||!meshes.length)fail('CONFIG','meshes must be a non-empty array');
   const assets=new Set(),nodes=new Set();
@@ -75,9 +79,16 @@ function meshPolicy(meshes,options,destination) {
       if(nodes.has(mesh.node))fail('CONFIG',`${label}.node ${mesh.node} is used twice`);nodes.add(mesh.node);
     } else if(meshes.length>1)fail('CONFIG',`${label}.node is required when several meshes are listed`);
     for(const key of ['allowCpuAccess','fullPrecisionUVs','doubleSidedCollision'])boolKey(mesh,key,label);
-    if(mesh.material!==undefined) {
-      if(typeof mesh.material!=='string'||!/^\/(?:Game|Engine)(?:\/[A-Za-z0-9_]+)+$/.test(mesh.material))fail('CONFIG',`${label}.material must be an object path such as /Game/Art/M_Ink`);
-      if(mesh.material===destination||mesh.material.startsWith(`${destination}/`))fail('CONFIG',`${label}.material must not be inside the owned destination`);
+    if(mesh.material!==undefined&&mesh.materialsBySlot!==undefined)fail('CONFIG',`${label}.material and ${label}.materialsBySlot cannot both be set`);
+    if(mesh.material!==undefined)validateMaterialPath(mesh.material,`${label}.material`,destination);
+    if(mesh.materialsBySlot!==undefined) {
+      if(!mesh.materialsBySlot||typeof mesh.materialsBySlot!=='object'||Array.isArray(mesh.materialsBySlot))fail('CONFIG',`${label}.materialsBySlot must be an object`);
+      const slots=Object.entries(mesh.materialsBySlot);
+      if(!slots.length)fail('CONFIG',`${label}.materialsBySlot must not be empty`);
+      for(const [slot,matPath]of slots) {
+        if(typeof slot!=='string'||!slot.trim())fail('CONFIG',`${label}.materialsBySlot slot name must be a non-empty string`);
+        validateMaterialPath(matPath,`${label}.materialsBySlot[${JSON.stringify(slot)}]`,destination);
+      }
     }
     if(mesh.collision!==undefined&&!Object.hasOwn(COLLISION,mesh.collision))fail('CONFIG',`${label}.collision must be one of ${Object.keys(COLLISION).join(', ')}`);
     if(mesh.expect!==undefined) {
@@ -86,6 +97,7 @@ function meshPolicy(meshes,options,destination) {
       for(const key of ['nanite','fullPrecisionUVs','vertexColors','doubleSidedCollision'])boolKey(expect,key,where);
       if(expect.maxVertices!==undefined&&!(Number.isInteger(expect.maxVertices)&&expect.maxVertices>0))fail('CONFIG',`${where}.maxVertices must be a positive integer`);
       if(expect.minUvChannels!==undefined&&!(Number.isInteger(expect.minUvChannels)&&expect.minUvChannels>0))fail('CONFIG',`${where}.minUvChannels must be a positive integer`);
+      if(expect.minTextures!==undefined&&!(Number.isInteger(expect.minTextures)&&expect.minTextures>=0))fail('CONFIG',`${where}.minTextures must be a non-negative integer`);
       if(expect.collision!==undefined&&!Object.hasOwn(COLLISION,expect.collision))fail('CONFIG',`${where}.collision must be one of ${Object.keys(COLLISION).join(', ')}`);
       if(expect.boundsCm!==undefined) {
         const bounds=expect.boundsCm;strictKeys(bounds,['min','max','toleranceCm'],`${where}.boundsCm`);
@@ -134,7 +146,9 @@ function identity(c) {
     for(const item of inventory(folder,path=>!/(?:^|\/)Source\//.test(path)&&/\.(?:dll|modules|uplugin|uasset|ini|py)$/.test(path)))add(join(folder,item.path));
   }
   files.sort((a,b)=>a.path.localeCompare(b.path,'en'));
-  return {schema:1,source:{path:slash(c.source),sha256:glb(c.source)},project:slash(c.project),destination:c.destination,options:c.options,...(c.meshes?{meshes:c.meshes}:{}),node:process.version,platform:process.platform,files};
+  const glbInfo=glb(c.source);
+  c.embeddedImages=glbInfo.embeddedImages;
+  return {schema:1,source:{path:slash(c.source),sha256:glbInfo.sha256},project:slash(c.project),destination:c.destination,options:c.options,...(c.meshes?{meshes:c.meshes}:{}),node:process.version,platform:process.platform,files};
 }
 const onOff=value=>value?'on':'off';
 const objectPath=path=>String(path??'').split('.')[0];
@@ -173,6 +187,22 @@ export function evaluatePolicy(c,report) {
       if(slots===null)failures.push(`${label}: material slots could not be read back`);
       else if(!slots.length||slots.some(x=>objectPath(x)!==spec.material))failures.push(`${label}: material slots are ${JSON.stringify(slots)}, not all ${spec.material}`);
     }
+    if(spec?.materialsBySlot!==undefined) {
+      let byName=null;
+      if(mesh.materialSlotsByName&&typeof mesh.materialSlotsByName==='object'&&!Array.isArray(mesh.materialSlotsByName)) {
+        byName=mesh.materialSlotsByName;
+      } else if(Array.isArray(mesh.slotNames)&&Array.isArray(mesh.materialSlots)&&mesh.slotNames.length===mesh.materialSlots.length) {
+        byName=Object.fromEntries(mesh.slotNames.map((name,i)=>[name,mesh.materialSlots[i]]));
+      }
+      if(!byName) {
+        failures.push(`${label}: material slots by name could not be read back`);
+      } else {
+        for(const [slotName,expected]of Object.entries(spec.materialsBySlot)) {
+          if(!Object.hasOwn(byName,slotName))failures.push(`${label}: material slot "${slotName}" was not found (available: ${JSON.stringify(Object.keys(byName))})`);
+          else if(objectPath(byName[slotName])!==expected)failures.push(`${label}: material slot "${slotName}" is ${JSON.stringify(byName[slotName])}, not ${expected}`);
+        }
+      }
+    }
     if(expect.vertexColors!==undefined) {
       if(mesh.hasVertexColors===null||mesh.hasVertexColors===undefined)failures.push(`${label}: vertex colours could not be read back`);
       else if(mesh.hasVertexColors!==expect.vertexColors)failures.push(`${label}: ${mesh.hasVertexColors?'vertex colours were imported but none are expected':'no vertex colours were imported'}`);
@@ -180,6 +210,11 @@ export function evaluatePolicy(c,report) {
     if(expect.minUvChannels!==undefined) {
       if(mesh.uvChannels===null||mesh.uvChannels===undefined)failures.push(`${label}: UV channels could not be read back`);
       else if(mesh.uvChannels<expect.minUvChannels)failures.push(`${label}: ${mesh.uvChannels} UV channels, expected at least ${expect.minUvChannels}`);
+    }
+    if(expect.minTextures!==undefined) {
+      const textures=Array.isArray(report.textures)?report.textures:null;
+      if(textures===null)failures.push(`${label}: textures could not be read back`);
+      else if(textures.length<expect.minTextures)failures.push(`${label}: ${textures.length} Texture2D asset${textures.length===1?'':'s'} imported, expected at least ${expect.minTextures}`);
     }
     if(expect.boundsCm!==undefined) {
       const wanted=expect.boundsCm,tolerance=wanted.toleranceCm??0.5,actual=mesh.boundsCm;
@@ -199,6 +234,9 @@ export function evaluatePolicy(c,report) {
     const label=mesh.requested??String(mesh.asset).split('/').pop().split('.')[0];
     if(specs.length)failures.push(`${label}: imported mesh matches no entry in meshes`);
     else check(label,mesh,undefined);
+  }
+  if(c.embeddedImages>0&&c.options?.importMaterials&&Array.isArray(report.textures)&&report.textures.length===0) {
+    failures.push(`no Texture2D assets landed despite ${c.embeddedImages} embedded image${c.embeddedImages===1?'':'s'} in GLB`);
   }
   return failures;
 }
@@ -269,7 +307,7 @@ export async function importGlb(configPath,{ifChanged=false,force=false,inspect=
     let policy;
     if(c.readback) {
       if(!Array.isArray(report.meshes)||report.meshes.some(x=>!x||typeof x!=='object'||typeof x.asset!=='string'||!x.asset.startsWith(`${c.destination}/`)))fail('NATIVE_IMPORT_FAILED',`report has no usable mesh read-back: ${JSON.stringify(report)}`);
-      policy={pipeline:report.pipeline??null,meshes:report.meshes,failures:evaluatePolicy(c,report)};
+      policy={pipeline:report.pipeline??null,meshes:report.meshes,...(Array.isArray(report.textures)?{textures:report.textures}:{}),failures:evaluatePolicy(c,report)};
     }
     const receipt={schema:1,project:slash(c.project),destination:c.destination,key,identity:initial,outputs,nativeReport:request.report,operation,created:new Date().toISOString(),...(policy?{policy}:{})};
     atomic(join(c.state,'receipt.json'),receipt);unlinkSync(pending);unlinkSync(c.projectPending);

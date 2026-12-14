@@ -199,7 +199,7 @@ try {
     }
     $gate.WaitForExit();Check-Owner;$exitCode=$gate.ExitCode
     $result=Read-Json (Join-Path $r.evidence 'workload-result.json')
-    if($result.requestHash -ne $requestHash -or $result.exitCode -ne $exitCode -or $result.error){throw 'Missing or contradictory workload result'}
+    if($result.requestHash -ne $requestHash -or $null -eq $result.exitCode -or $result.exitCode -is [bool] -or $result.exitCode -is [string] -or (([int64]$result.exitCode -band 0xFFFFFFFFL) -ne ([int64]$exitCode -band 0xFFFFFFFFL)) -or $result.error){throw 'Missing or contradictory workload result'}
 } catch {
     $errors.Add($_.Exception.Message);[Console]::Error.WriteLine($_.Exception.Message)
     if($Action -eq 'clear-stale'){Write-Json (Join-Path $r.evidence 'recovery.json') @{version=1;kind='unreal-run/recovery';id=$r.id;lock=$r.lock;allowed=$false;reason=$_.Exception.Message;observed=[DateTime]::UtcNow.ToString('o')}}

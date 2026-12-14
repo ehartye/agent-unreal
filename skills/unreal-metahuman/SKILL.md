@@ -1,7 +1,7 @@
 ---
 name: unreal-metahuman
 description: "Create, assemble and drive an Unreal Engine 5.8 MetaHuman from a script: what needs Epic's cloud, an account and a sign-in, creating a character from a preset with the MetaHuman Character Python API, auto-rigging and textures, build_meta_human and its retry rule, the assembled Blueprint, and moving the face with control curves. Not for animation systems in general (use unreal-animation), importing a GLB or other file (unreal-import), downloading Fab marketplace listings or checking Fab licences (use unreal-fab), runtime character customization with Mutable or modelling and rigging a character with agent-meshes (mesh-authoring, mesh-rigging, mesh-tool-selection)."
-when_to_use: "Use when asked to make, script, rig, assemble or animate a MetaHuman or digital human; to call MetaHumanCharacterEditorSubsystem, request_auto_rigging, request_texture_sources or build_meta_human; when a MetaHuman build fails with 'Cannot break link'; about the MetaHuman Creator core data, the Epic sign-in or MetaHuman Cloud access; to move a MetaHuman's face with CTRL_expressions curves; or whether a MetaHuman script can run unattended or headless."
+when_to_use: "Use when asked to author, script, auto-rig, assemble or control a MetaHuman or digital human; to call MetaHumanCharacterEditorSubsystem, request_auto_rigging, request_texture_sources or build_meta_human; when a MetaHuman build fails with 'Cannot break link'; about the MetaHuman Creator core data, the Epic sign-in or MetaHuman Cloud access; to move a MetaHuman's face with CTRL_expressions curves; or whether a MetaHuman script can run unattended or headless."
 ---
 
 # Scripting a MetaHuman in Unreal 5.8

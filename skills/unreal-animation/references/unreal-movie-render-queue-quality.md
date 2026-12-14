@@ -13,6 +13,7 @@ Target: Unreal Engine 5.8, Windows. Companion to [Movie Render Queue](unreal-mov
 
 - [documented] Epic's high-quality worked example uses Spatial Sample Count 1, Temporal Sample Count 64, Override Anti Aliasing on with method None, and Render and Engine Warm Up Count 120. Higher counts raise time per frame: time a few frames before raising them. In the 5.8 header, Engine Warm Up costs less than Render Warm Up and suits particle warm-up.
 - [documented] In Movie Render Graph, set temporal samples on the Sampling Method node, spatial samples and the anti-aliasing method on the Renderer node, warm up on its own node, and file naming on the File Type Output node. The default Game Overrides node controls overrides; removing it removes them (Epic).
+- [general] Observed in a consuming project on an earlier engine build (not re-run here): an MRQ shot wrote frame `0000` as a blank frame despite a 48-frame warm-up (workaround: start downstream encoding at frame 1), and some Deferred + TSR + AO 1080p shots showed darker top rows. Inspect frame 0 and the top image rows before batch encoding.
 - Related: [TSR and anti-aliasing](../../unreal-rendering/references/unreal-temporal-super-resolution.md).
 
 ## Console variables

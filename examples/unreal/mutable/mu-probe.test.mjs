@@ -15,7 +15,12 @@ const here = import.meta.dirname;
 const read = (name) => readFileSync(join(here, name), 'utf8');
 const solid = (width, height, rgb = [0, 0, 0]) => { const rgba = Buffer.alloc(width * height * 4); for (let i = 0; i < width * height; i++) rgba.set([...rgb, 255], i * 4); return { width, height, rgba }; };
 const withSquare = (image, size, rgb) => { const copy = { ...image, rgba: Buffer.from(image.rgba) }; for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) copy.rgba.set([...rgb, 255], (y * image.width + x) * 4); return copy; };
-const filesUnder = (dir) => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? filesUnder(join(dir, f)).map((x) => join(f, x)) : [f]));
+const filesUnder = (dir) => readdirSync(dir).flatMap((f) => {
+  if (f === '__pycache__') return [];
+  const full = join(dir, f);
+  if (statSync(full).isDirectory()) return filesUnder(full).map((x) => join(f, x));
+  return /\.(?:pyc|pyo)$/i.test(f) ? [] : [f];
+});
 
 const okCompile = { mode: 'async', deadline_s: 240, started: true, finished: true, timed_out: false, seconds: 8.2, compiled: true, request_failed: false, skipped: false, errors: [], warnings: [], is_compiled_after: true };
 const entry = (report, extra = {}) => ({ report, process: { exit: 0, seconds: 100 }, images: {}, ...extra });

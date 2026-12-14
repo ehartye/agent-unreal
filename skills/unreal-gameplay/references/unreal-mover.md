@@ -24,7 +24,7 @@ Target: Unreal Engine 5.8, Windows. Mover is a plugin for modular actor movement
 
 ## Use something else when
 
-- Use the built-in Character Movement Component when you need proven behaviour for a capsule humanoid; Epic describes CMC as battle-hardened with many shipped projects and Mover as untested in shipped projects. Epic keeps supporting CMC.
+- Use the built-in [Character Movement Component](unreal-character-movement.md) when you need proven behaviour for a capsule humanoid; Epic describes CMC as battle-hardened with many shipped projects and Mover as untested in shipped projects. Epic keeps supporting CMC.
 - Use CMC when you need RVO avoidance, which Mover does not support yet.
 - Use [Chaos Vehicles](unreal-chaos-vehicles.md) when the mover is a wheeled vehicle.
 - Use plain Kinematic Mover (Mover with a Network Prediction or standalone backend) instead of ChaosMover when you need teleport effects or interaction with non-physics moving objects; the README states teleport does not work with a physics-based character and sync with non-physics actors is poor.

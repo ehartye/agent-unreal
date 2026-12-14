@@ -1,7 +1,7 @@
 ---
 name: unreal-import
 description: "Import agent-sprites atlases, agent-meshes GLB models and agent-beeps WAV exports into an Unreal Engine 5.8 project from a script, with a guarded importer. Not for UEFN (use uefn), Fab marketplace assets, Megascans or Quixel licensing (use unreal-fab), choosing an Unreal system (the unreal-* domain skills), a native C++ game's build or packaging (use unreal-native) or other engines (engine-asset-import in agent-engine)."
-when_to_use: "Use when bringing a sprite atlas, GLB, WAV or song export into an Unreal project by script or through Epic's MCP server; when an imported model is missing bones, morphs, meshes or animation clips, or its clips have different names; when an Unreal import splits one model into many meshes, leaves nothing on disk or needs a per-mesh policy (Nanite, vertex colour, UV, material, rename, collision) stated and read back from the saved asset; when reusing a saved import, or adopting the importer in a project that is regenerated each run; or when asked whether an asset 'works in' Unreal."
+when_to_use: "Use when bringing a sprite atlas, GLB, WAV or song export into an Unreal project by script or through Epic's MCP server; when a brought-in model is missing bones, morphs, meshes or animation clips, or its clips have different names; when an Unreal import splits one model into many meshes, writes zero assets to disk or needs a per-mesh policy (Nanite, vertex colour, UV, material, rename, collision) stated and verified from the saved asset; when reusing a saved import, or adopting the importer in a project that is regenerated each run; or when asked whether an asset 'works in' Unreal."
 ---
 
 # Importing plugin assets into Unreal
@@ -12,6 +12,7 @@ what was run and what was only read in documentation.
 
 ## Before you claim anything
 
+- **Destination rule:** Guarded imports must target an exclusive `/Game/Generated/<one-asset-folder>` destination (the importer owns every file under that folder and refuses shared or non-generated roots).
 - Say what you checked: "imports into UE 5.8 via Interchange with names intact", not "works in Unreal". The
   [sample scene](../../docs/sample-scene.md) runs behind the import notes were on earlier builds, so those notes are labelled `[general]`.
 - Check what the engine reports, not only the cause the tool states. A failure message can blame the wrong thing

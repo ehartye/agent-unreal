@@ -870,9 +870,12 @@ report = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else No
 print(json.dumps({"quit": "QUIT_EDITOR" in console, "tickLeft": bool(ticks), "loaded": loaded, "scanned": scanned, "report": report}))
 `;
 
-/** The system Python 3: python3, then python, each only when it runs Python 3 (as fab-driver.test.mjs). */
-const PYTHON = ['python3', 'python'].find((cmd) => {
-  const r = spawnSync(cmd, ['-I', '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true });
+/**
+ * The system Python 3: on Windows `python` first (avoiding the Windows Store `python3` App Execution Alias hang), then `python3`;
+ * elsewhere `python3` first, then `python`, each only when it runs Python 3 within 5 s (as fab-driver.test.mjs).
+ */
+const PYTHON = (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']).find((cmd) => {
+  const r = spawnSync(cmd, ['-I', '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   return r.status === 0 && r.stdout.trim() === '3';
 }) ?? null;
 const NO_PYTHON = 'neither python3 nor python on the PATH runs Python 3: the fab_readback.py rules were not exercised';

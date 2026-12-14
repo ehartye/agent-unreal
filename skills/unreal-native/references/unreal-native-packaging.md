@@ -39,6 +39,17 @@ $uproject = "$projectRoot/MyGame.uproject"
 
 Check each process exit and fresh cook logs before continuing; the shell snippet is not a failure-aware wrapper. Cook success does not prove stage completeness or runtime startup.
 
+## Finite cook helper ownership and Zen DDC
+
+- [general] A root `Cook` commandlet that exits `0` while an engine child helper (such as a Zen storage server) remains alive in the process tree (`remaining_job_members`) is a failed drain under the [shared launcher](unreal-engine-launcher.md). Do not whitelist engine helper process names to mask surviving child processes.
+- [documented] `Engine/Config/BaseEngine.ini:2776` defines `InstalledNoZenLocalFallback=(ProjectPak, InstalledProjectPak, EnginePak=InstalledEnginePak, Local=InstalledLocal, ZenShared, Shared, Cloud)`, omitting `ZenLocal`. Passing `-ddc=InstalledNoZenLocalFallback` on the cook command line avoids spawning a local Zen storage server for that invocation, trading local Zen DDC acceleration for finite process exit without changing project-wide DDC configuration. Scope it per cook invocation and still verify process drain directly.
+
+## First-cook checklist and generated project files
+
+- [general] Launch a new or newly configured project once through the [shared launcher](unreal-engine-launcher.md) before freezing source or starting source-checked cook workloads, so first-run initialization settles ahead of source-identity hashing.
+- [general] First launch appends an `[/Script/AndroidFileServer.AndroidFileServerRuntimeSettings]` block with a generated `SecurityToken=` to `Config/DefaultEngine.ini`; settle or exclude that token per project policy before source-checked runs (and never commit machine-generated tokens to public repositories).
+- [general] Editor and Cook runs write `Build/Windows/FileOpenOrder/EditorOpenOrder.log` and `Build/Windows/FileOpenOrder/CookerOpenOrder.log`. Add narrow `.gitignore` entries for `Build/Windows/FileOpenOrder/` (instead of broadening ignores) so generated open-order logs do not fail mid-workload source-identity checks.
+
 ## Assets loaded only by path
 
 - [documented] A folder that nothing references is cooked only if it is listed. `DirectoriesToAlwaysCook` ("Additional Asset Directories to Cook", Packaging, Advanced) names directories cooked "regardless of whether they're referenced by anything" (`Engine/Source/Developer/DeveloperToolSettings/Classes/Settings/ProjectPackagingSettings.h`); `CookCommandlet.cpp` adds each unless `NoGameAlwaysCookPackages` is set.

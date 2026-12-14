@@ -11,8 +11,8 @@ const DEST = '/Game/Generated/Kit';
 const INK = '/Game/Art/M_Ink';
 
 function put(path, data) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data); }
-function glb() {
-  const json = Buffer.from(JSON.stringify({ asset: { version: '2.0' } }).padEnd(100, ' '));
+function glb(doc = { asset: { version: '2.0' } }) {
+  const json = Buffer.from(JSON.stringify(doc).padEnd(100, ' '));
   const header = Buffer.alloc(20); header.write('glTF'); header.writeUInt32LE(2, 4); header.writeUInt32LE(20 + json.length, 8); header.writeUInt32LE(json.length, 12); header.writeUInt32LE(0x4e4f534a, 16);
   return Buffer.concat([header, json]);
 }
@@ -275,4 +275,189 @@ print(json.dumps(native.bounds_cm(B)))
 `);
   if (result === null) return t.skip('python is not installed');
   assert.deepEqual(result, { min: [90, -20, 20], max: [110, 20, 80] });
+});
+
+test('materialsBySlot validates, blocks dual material+materialsBySlot, enters identity and verifies read-back', async () => {
+  for (const [name, patch] of Object.entries({
+    'both material and materialsBySlot': { meshes: [{ asset: 'SM_A', material: INK, materialsBySlot: { Body: INK } }] },
+    'empty materialsBySlot': { meshes: [{ asset: 'SM_A', materialsBySlot: {} }] },
+    'non-object materialsBySlot': { meshes: [{ asset: 'SM_A', materialsBySlot: [INK] }] },
+    'empty slot name': { meshes: [{ asset: 'SM_A', materialsBySlot: { '  ': INK } }] },
+    'slot material outside game': { meshes: [{ asset: 'SM_A', materialsBySlot: { Body: 'C:/x' } }] },
+    'slot material inside destination': { meshes: [{ asset: 'SM_A', materialsBySlot: { Body: `${DEST}/M_Local` } }] },
+    'negative minTextures': { meshes: [{ asset: 'SM_A', expect: { minTextures: -1 } }] },
+    'non-integer minTextures': { meshes: [{ asset: 'SM_A', expect: { minTextures: 1.5 } }] },
+  })) {
+    const f = fixture({ options: {}, meshes: undefined, ...patch });
+    await assert.rejects(f.execute({}), /CONFIG/, name);
+    assert.equal(f.requests.length, 0, name);
+  }
+
+  const slotConfig = {
+    options: { combineStaticMeshes: false, importMaterials: false },
+    meshes: [
+      { node: 'Kit_Tower', asset: 'SM_Tower', materialsBySlot: { Body: '/Game/Art/M_Body', Trim: '/Game/Art/M_Trim' } },
+      { node: 'Kit_Rotor', asset: 'SM_Rotor' },
+    ],
+  };
+  const pass = fixture(slotConfig, () => [
+    readback('SM_Tower', { materialSlotsByName: { Body: '/Game/Art/M_Body.M_Body', Trim: '/Game/Art/M_Trim.M_Trim' } }),
+    readback('SM_Rotor'),
+  ]);
+  const built = await pass.execute({ ifChanged: true });
+  assert.equal(built.status, 'built');
+  assert.equal((await pass.execute({ ifChanged: true })).status, 'reused');
+  pass.edit(c => { c.meshes[0].materialsBySlot.Trim = '/Game/Art/M_Other'; });
+  assert.equal((await pass.execute({ inspect: true })).status, 'needs-import');
+
+  // slotNames + materialSlots fallback works too
+  const fallback = fixture(slotConfig, () => [
+    readback('SM_Tower', { slotNames: ['Body', 'Trim'], materialSlots: ['/Game/Art/M_Body.M_Body', '/Game/Art/M_Trim.M_Trim'] }),
+    readback('SM_Rotor'),
+  ]);
+  assert.equal((await fallback.execute({})).status, 'built');
+
+  // Missing slot or mismatched material fails
+  const bad = fixture(slotConfig, () => [
+    readback('SM_Tower', { materialSlotsByName: { Body: '/Game/Art/M_Other.M_Other' } }),
+    readback('SM_Rotor'),
+  ]);
+  const err = await bad.execute({}).then(() => null, e => e);
+  assert.match(err.message, /SM_Tower: material slot "Body" is "\/Game\/Art\/M_Other\.M_Other", not \/Game\/Art\/M_Body/);
+  assert.match(err.message, /SM_Tower: material slot "Trim" was not found/);
+});
+
+test('embedded GLB images and minTextures verify report.textures when readback is active', async () => {
+  const withEmbeddedGlb = (patch, makeReport) => {
+    const f = fixture(patch);
+    put(join(f.root, 'model.glb'), glb({ asset: { version: '2.0' }, images: [{ uri: 'data:image/png;base64,AA==' }] }));
+    return {
+      f,
+      run: () => importGlb(f.configPath, {
+        runEditor: async request => {
+          for (const name of ['SM_Tower', 'SM_Rotor']) put(join(request.outputDirectory, `${name}.uasset`), name);
+          put(request.report, JSON.stringify({
+            ok: true, operation: request.operation, destination: request.destination,
+            assets: [`${DEST}/SM_Tower`, `${DEST}/SM_Rotor`],
+            meshes: [readback('SM_Tower'), readback('SM_Rotor')],
+            problems: [],
+            ...makeReport(),
+          }));
+          return { code: 0 };
+        },
+      }),
+    };
+  };
+
+  // Dropped embedded textures fail automatically when importMaterials is true
+  const dropped = withEmbeddedGlb(
+    { options: { combineStaticMeshes: false, importMaterials: true }, meshes: [{ node: 'Kit_Tower', asset: 'SM_Tower', expect: { minTextures: 1 } }, { node: 'Kit_Rotor', asset: 'SM_Rotor' }] },
+    () => ({ textures: [] }),
+  );
+  const droppedErr = await dropped.run().then(() => null, e => e);
+  assert.match(droppedErr.message, /no Texture2D assets landed despite 1 embedded image in GLB/);
+  assert.match(droppedErr.message, /SM_Tower: 0 Texture2D assets imported, expected at least 1/);
+
+  // Present textures pass and appear in receipt.policy.textures
+  const ok = withEmbeddedGlb(
+    { options: { combineStaticMeshes: false, importMaterials: true }, meshes: [{ node: 'Kit_Tower', asset: 'SM_Tower', expect: { minTextures: 1 } }, { node: 'Kit_Rotor', asset: 'SM_Rotor' }] },
+    () => ({ textures: [{ asset: `${DEST}/T_Albedo.T_Albedo`, name: 'T_Albedo' }] }),
+  );
+  const res = await ok.run();
+  assert.equal(res.status, 'built');
+  assert.deepEqual(res.policy.textures, [{ asset: `${DEST}/T_Albedo.T_Albedo`, name: 'T_Albedo' }]);
+
+  // importMaterials: false does not fail on empty report.textures even with embedded images
+  const disabled = withEmbeddedGlb(
+    { options: { combineStaticMeshes: false, importMaterials: false }, meshes: [{ node: 'Kit_Tower', asset: 'SM_Tower', expect: { minTextures: 0 } }, { node: 'Kit_Rotor', asset: 'SM_Rotor' }] },
+    () => ({ textures: [] }),
+  );
+  assert.equal((await disabled.run()).status, 'built');
+});
+
+test('native helper configures texture_pipeline.import_textures, materialsBySlot and Texture2D read-back', t => {
+  const result = python(STUB + `
+class Props:
+    def __init__(self, **kw):
+        self._d = dict(kw)
+        for k, v in kw.items(): setattr(self, k, v)
+    def get_editor_property(self, k): return self._d[k]
+    def set_editor_property(self, k, v):
+        self._d[k] = v
+        setattr(self, k, v)
+
+class TexPipeline(Props): pass
+tex_pipe = TexPipeline(import_textures=False)
+mat_pipe = Props(import_materials=False, reuse_existing_materials=True, texture_pipeline=tex_pipe)
+mesh_pipe = Props(combine_static_meshes_behavior=None, combine_skeletal_meshes_behavior=None, build_nanite=False)
+common_pipe = Props(vertex_color_import_option=None)
+pipeline = Props(mesh_pipeline=mesh_pipe, material_pipeline=mat_pipe, common_meshes_properties=common_pipe)
+
+class FakeTools:
+    def create_asset(self, *a): return pipeline
+unreal.AssetToolsHelpers = types.SimpleNamespace(get_asset_tools=lambda: FakeTools())
+unreal.InterchangeGenericAssetsPipeline = object
+unreal.InterchangeCombineStaticMeshesBehavior = types.SimpleNamespace(ALL='ALL', DO_NOT_COMBINE='DNC')
+unreal.InterchangeCombineSkeletalMeshesBehavior = types.SimpleNamespace(BY_SKELETON='BY_SKELETON', DO_NOT_COMBINE='DNC')
+unreal.MaterialInterface = type('MaterialInterface', (), {})
+unreal.Texture2D = type('Texture2D', (), {})
+unreal.StaticMeshEditorSubsystem = object
+
+class Mat(unreal.MaterialInterface):
+    def __init__(self, p): self._p = p
+    def get_path_name(self): return self._p
+class Tex(unreal.Texture2D):
+    def __init__(self, p, n): self._p, self._n = p, n
+    def get_path_name(self): return self._p
+    def get_name(self): return self._n
+class Slot:
+    def __init__(self, name, mat=None):
+        self.material_slot_name = name
+        self.material_interface = mat
+class Mesh(Props):
+    def __init__(self, slots):
+        super().__init__(static_materials=slots, nanite_settings=Props(enabled=False), allow_cpu_access=False, body_setup=None)
+        self._slots = slots
+    def set_material(self, idx, mat): self._slots[idx].material_interface = mat
+    def get_path_name(self): return '/Game/Generated/Kit/SM_Tower.SM_Tower'
+    def get_bounds(self): return Props(origin=Props(x=0, y=0, z=0), box_extent=Props(x=1, y=1, z=1))
+    def modify(self): pass
+
+assets = {
+    '/Game/Art/M_Body': Mat('/Game/Art/M_Body.M_Body'),
+    '/Game/Generated/Kit/T_Color': Tex('/Game/Generated/Kit/T_Color.T_Color', 'T_Color'),
+    '/Game/Generated/Kit/SM_Tower': 'not_a_tex',
+}
+unreal.EditorAssetLibrary = types.SimpleNamespace(
+    save_loaded_asset=lambda a, only_if_is_dirty=False: True,
+    does_asset_exist=lambda p: p in assets,
+    load_asset=lambda p: assets.get(p),
+)
+sub = types.SimpleNamespace(
+    get_lod_count=lambda m: 0,
+    has_vertex_colors=lambda m: False,
+    get_num_uv_channels=lambda m, lod: 1,
+    get_number_verts=lambda m, lod: 12,
+)
+unreal.get_editor_subsystem = lambda *a: sub
+unreal.get_default_object = lambda *a: sub
+
+_, used = native.build_pipeline({'options': {'combineStaticMeshes': True, 'combineSkeletalMeshes': True, 'importMaterials': True}}, '/Game/Generated/Kit/_Import')
+mesh = Mesh([Slot('Body'), Slot('Trim')])
+problems = []
+native.apply_policy(mesh, {'asset': 'SM_Tower', 'materialsBySlot': {'Body': '/Game/Art/M_Body', 'Missing': '/Game/Art/M_Body'}}, problems)
+rb_default = native.read_back(mesh, 'SM_Tower', 'Kit_Tower', None, 'test')
+rb = native.read_back(mesh, 'SM_Tower', 'Kit_Tower', None, 'test', include_slot_names=True)
+textures = native.read_back_textures(['/Game/Generated/Kit/T_Color', '/Game/Generated/Kit/SM_Tower'])
+print(json.dumps({'used': used, 'import_textures': tex_pipe.import_textures, 'has_b_prefix': hasattr(tex_pipe, 'b_import_textures'), 'has_default_slot_names': 'materialSlotsByName' in rb_default, 'slot_map': rb['materialSlotsByName'], 'problems': problems, 'textures': textures}))
+`);
+  if (result === null) return t.skip('python is not installed');
+  assert.equal(result.used.importTextures, true);
+  assert.equal(result.import_textures, true);
+  assert.equal(result.has_b_prefix, false);
+  assert.equal(result.has_default_slot_names, false);
+  assert.deepEqual(result.slot_map, { Body: '/Game/Art/M_Body.M_Body', Trim: null });
+  assert.equal(result.problems.length, 1);
+  assert.match(result.problems[0], /material slot Missing does not exist/);
+  assert.deepEqual(result.textures, [{ asset: '/Game/Generated/Kit/T_Color.T_Color', name: 'T_Color' }]);
 });

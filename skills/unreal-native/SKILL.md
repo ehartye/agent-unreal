@@ -1,7 +1,7 @@
 ---
 name: unreal-native
 description: "Build, run, verify, package and profile a native C++ Unreal game: the build and capture loop, content-only versus native construction, presentation, input replay, cooking and staging, frame-time profiling against a budget, and comparison scenes. Not for importing assets (use unreal-import), choosing an Unreal system (the unreal-* domain skills), editor Python (use unreal-editor-scripting) or auditing tests, CI or structure (use unreal-quality or unreal-architecture)."
-when_to_use: "Use when profiling frame time on a quiet machine, hitting a frame budget, reading a frame-time percentile, costing new content, capturing an Insights trace (utrace) or exporting timer statistics headless; when building native C++, checking screenshots or automation results, replaying input, or staging a Windows build that falls back on an uncooked asset; when a build fails on code you did not change (adaptive unity) or a content step hits locked files (PermissionError); when Canvas text draws nothing, static parts sit at the world origin or a car falls through a procedural road; or when comparing implementations on stage."
+when_to_use: "Use when profiling frame time on a quiet machine, hitting a frame budget, reading a frame-time percentile, costing new content, capturing an Insights trace (utrace) or exporting timer statistics headless; when building native C++, checking screenshots or automation results, replaying input, or staging a Windows build that falls back on an uncooked asset; when a build fails on code you did not change (adaptive unity) or a content step hits locked files (PermissionError); when FCanvas UFont drawing fails, static parts remain at the scene origin or a vehicle drops past a generated road; or when comparing implementations on stage."
 ---
 
 # Native Unreal games
@@ -9,12 +9,12 @@ when_to_use: "Use when profiling frame time on a quiet machine, hitting a frame 
 - [general] Before any build, editor, game, commandlet or package, read the consumer launcher instructions and the [shared launcher](references/unreal-engine-launcher.md). Use its owned process tree; retain an existing consumer launcher until migration is separately verified.
 
 Unreal 5.8 on Windows, driven by an agent. Each reference holds the commands, the evidence behind them
-and what was not verified. Importing assets is `unreal-import`;
-choosing a system and Niagara are the domain skills (for example
-[unreal-effects](../unreal-effects/SKILL.md)); scripting the editor from Python is
-[unreal-editor-scripting](../unreal-editor-scripting/SKILL.md). This skill runs, captures and profiles; judging
-whether a project's tests, CI and performance claims can be trusted is [unreal-quality](../unreal-quality/SKILL.md), and
-reviewing its module and state structure is [unreal-architecture](../unreal-architecture/SKILL.md).
+and what was not verified.
+
+## Built-in system boundaries
+
+- [general] Prefer built-in Unreal subsystems over custom C++ replacements: [unreal-procedural](../unreal-procedural/SKILL.md) owns MetaSounds, Quartz, Audio Modulation and PCG; [unreal-umg](../unreal-umg/SKILL.md) owns game UI, MVVM and Common UI (reserve Canvas for debug overlays); [unreal-gameplay](../unreal-gameplay/SKILL.md) owns GAS, Enhanced Input, StateTree and Mover/CMC; and domain skills such as [unreal-effects](../unreal-effects/SKILL.md) and [unreal-rendering](../unreal-rendering/SKILL.md) own system selection.
+- [general] Cross-cutting workflows stay in their owning skills: local GLB/sprite/WAV import in [unreal-import](../unreal-import/SKILL.md), Fab marketplace/Megascans installs and licence audits in [unreal-fab](../unreal-fab/SKILL.md), test/profiling audits in [unreal-quality](../unreal-quality/SKILL.md), declarative suite manifests and remote qualification in [unreal-verify](../unreal-verify/SKILL.md), module/state structure in [unreal-architecture](../unreal-architecture/SKILL.md), and editor Python in [unreal-editor-scripting](../unreal-editor-scripting/SKILL.md).
 
 | You are about to | Read |
 |---|---|

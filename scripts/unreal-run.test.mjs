@@ -4,10 +4,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { parseArguments } from './unreal-run.mjs';
+import { parseArguments, formatVerificationErrors } from './unreal-run.mjs';
 import { LOCK, OPERATIONS, verifyLifecycle, verifyIdentity, recoveryDecision, validateRequest } from './lib/unreal-run/contracts.mjs';
 import { loadConfiguration, operationCommand, runContainedProcess } from './lib/unreal-run/controller.mjs';
-import { sourceIdentity, verifyArtifactFiles, observeToolchain } from './lib/unreal-run/identity.mjs';
+import { sourceIdentity, sourceInventory, collectIdentity, verifyArtifactFiles, observeToolchain } from './lib/unreal-run/identity.mjs';
 import { hash } from './lib/unreal-run/contracts.mjs';
 import { engineContenders } from './lib/unreal-run/contention.mjs';
 import { spawnSync } from 'node:child_process';
@@ -196,4 +196,80 @@ test('configuration rejects bypass keys and command construction preserves workl
 });
 test('unsupported platform refuses native control before filesystem actions', { skip: process.platform === 'win32' }, async () => {
   await assert.rejects(runContainedProcess({}), /requires Windows/);
+});
+
+test('source drift diagnostics name changed, added and removed paths first ahead of derivative errors', t => {
+  const root = mkdtempSync(join(tmpdir(), 'unreal-drift-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = args => {
+    const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  };
+  const write = (rel, contents) => { const file = join(root, rel); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, contents); };
+  write('.gitignore', readFileSync(new URL('../examples/unreal/engine_lock/sample/.gitignore', import.meta.url)));
+  write('Source/Module.cpp', 'before\n');
+  write('Source/Removed.cpp', 'remove me\n');
+  git(['init']); git(['add', '--', '.']); git(['commit', '-m', 'Drift fixture']);
+
+  const baseline = sourceInventory({ sourceRoot: root });
+  assert.deepEqual(Object.keys(baseline.identity).sort(), ['commit', 'dirty', 'files', 'snapshot']);
+  assert.deepEqual(sourceIdentity({ sourceRoot: root }), baseline.identity);
+
+  // Gitignored open-order logs do not drift source identity.
+  write('Build/Windows/FileOpenOrder/EditorOpenOrder.log', 'open order\n');
+  assert.equal(sourceIdentity({ sourceRoot: root }).snapshot, baseline.identity.snapshot);
+
+  // Mid-workload edits, untracked non-ignored files and removals are all named in identity.errors[0].
+  write('Source/Module.cpp', 'after\n');
+  write('Source/Added.cpp', 'added\n');
+  rmSync(join(root, 'Source/Removed.cpp'));
+  const fakeResult = { request: { operation: 'build', id }, requestHash: sha, evidence: root };
+  const collected = collectIdentity({ sourceRoot: root }, baseline.identity, fakeResult, { baseline });
+  assert.equal(collected.complete, false);
+  assert.equal(collected.errors.length, 1);
+  assert.match(collected.errors[0], /^Source changed during workload: /);
+  for (const changed of ['Source/Added.cpp', 'Source/Module.cpp', 'Source/Removed.cpp']) {
+    assert.ok(collected.errors[0].includes(changed), `${changed} missing from ${collected.errors[0]}`);
+  }
+  assert.doesNotMatch(collected.errors[0], /EditorOpenOrder\.log/);
+
+  const life = lifecycle();
+  const verification = verifyIdentity(collected, life);
+  const artifactVerification = verifyArtifactFiles(collected);
+  verification.errors.push(...artifactVerification.errors);
+  assert.equal(verification.valid, false);
+  const ordered = formatVerificationErrors(collected, verification);
+  assert.equal(ordered[0], collected.errors[0]);
+  assert.ok(ordered.slice(1).some(e => /missing engine observation/.test(e)));
+});
+
+const hasWinPwsh = process.platform === 'win32' && spawnSync('pwsh', ['-NoProfile', '-Command', '1'], { encoding: 'utf8' }).status === 0;
+test('Windows 32-bit exit code -1 (0xFFFFFFFF) matches across gate.mjs and helper.ps1 without overflow', { skip: hasWinPwsh ? false : 'needs Windows and PowerShell 7' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'unreal-exit32-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const evidence = join(root, 'evidence');
+  const workload = fileURLToPath(new URL('./lib/unreal-run/fixtures/workload.mjs', import.meta.url));
+  const r = await runContainedProcess({
+    executable: process.execPath,
+    arguments: [workload, 'negative-exit', join(root, 'workload.json')],
+    cwd: root,
+    evidence,
+    timeoutMs: 15000,
+    waitMs: 15000,
+    fixtureIsolation: { lock: `Global\\agent-unreal-fixture-${randomUUID()}`, state: join(root, 'state') },
+  });
+  assert.equal(r.exitCode | 0, -1);
+  assert.equal(r.lifecycle.exitCode, -1);
+  assert.deepEqual(r.lifecycle.errors, []);
+  assert.equal(r.lifecycle.drain.proved, true);
+  assert.equal(JSON.parse(readFileSync(join(evidence, 'workload-result.json'), 'utf8')).exitCode, -1);
+
+  // Verify PowerShell 32-bit pattern comparison handles legacy unsigned 4294967295 and rejects distinct codes.
+  const checkEq = (resultCode, gateCode) => spawnSync('pwsh', ['-NoProfile', '-Command',
+    `$result = @{ exitCode = ${resultCode} }; $exitCode = ${gateCode}; if ($null -eq $result.exitCode -or $result.exitCode -is [bool] -or $result.exitCode -is [string] -or (([int64]$result.exitCode -band 0xFFFFFFFFL) -ne ([int64]$exitCode -band 0xFFFFFFFFL))) { exit 1 } else { exit 0 }`,
+  ], { encoding: 'utf8', timeout: 10000 }).status;
+  assert.equal(checkEq('4294967295', '-1'), 0);
+  assert.equal(checkEq('-1', '-1'), 0);
+  assert.equal(checkEq('1', '2'), 1);
+  assert.equal(checkEq('$null', '0'), 1);
 });

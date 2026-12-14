@@ -7,6 +7,8 @@ Target: Unreal Engine 5.8 on Windows. Run A and run B (both 2026-10-30, with lat
 - [documented] Epic's UMG optimization page speaks of building a UI "with Slate and UMG" together, and Epic's Common UI input guide describes input in terms of "Unreal Motion Graphics (UMG) and Slate-based" flow. In this skill UMG is the widget layer and Widget Blueprint designer on top of Slate.
 - [documented] Epic's Common UI overview: Common UI is a plugin, originally developed for UI in Fortnite, for cross-platform UIs with layered menus, submenus and popups; it is enabled from the Plugins menu. It adds activatable widgets and an input router, which [Common UI setup and input routing](unreal-umg-common-ui.md) covers.
 - [general] MVVM is a separate view model and binding framework for UMG. This skill touches it only through its 5.8 status lines and its MCP toolset; the rest of the framework is not covered.
+- [general] Prefer built-in Common UI (`CommonActivatableWidget`, `CommonGameViewportClient`, Common Input) and MVVM (`MVVMToolset`) over custom Slate input routers, manual focus-stack loops or per-frame Tick polling; keep gameplay action bindings in Enhanced Input ([unreal-gameplay](../../unreal-gameplay/SKILL.md)) rather than duplicating bindings inside widgets.
+- [general] Use UMG and Common UI for menus, HUDs and layered UI; reserve [unreal-native](../../unreal-native/SKILL.md) `FCanvas`/`UFont` drawing for lightweight debug overlays.
 
 ## 5.8 status
 

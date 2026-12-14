@@ -1,6 +1,6 @@
 # PCG in a running game: what a game process needs that the editor supplies
 
-Target: Unreal Engine 5.8, Windows (the build pinned in `engine-version.json`). A game process here is the editor binary started with `-game` ([run modes](../../unreal-editor-scripting/references/unreal-editor-python.md)). A cooked Development game, `GENERATE_AT_RUNTIME` and partitioned runtime generation, were run too: [PCG in a cooked game](unreal-pcg-cooked-game.md). `[tested]` marks a result of [`examples/unreal/pcg_game`](../../../examples/unreal/pcg_game/README.md); `[documented]` marks the engine install (paths under `Engine/Plugins/PCG/Source/PCG/` unless they start with `Source/`). Node choice and graph building: [PCG](unreal-pcg.md).
+Target: Unreal 5.8, Windows (`engine-version.json`). A game process is `UnrealEditor.exe ... -game` ([run modes](../../unreal-editor-scripting/references/unreal-editor-python.md)). Packaged runtime generation: [PCG in a cooked game](unreal-pcg-cooked-game.md). `[tested]` ran via [`examples/unreal/pcg_game`](../../../examples/unreal/pcg_game/README.md); `[documented]` cites `Engine/Plugins/PCG/Source/PCG/` (or `Source/`). Graph building: [PCG](unreal-pcg.md).
 
 ## Before a game process generates
 
@@ -28,9 +28,9 @@ unreal.SystemLibrary.execute_console_command(world, "pcg.BuildLandscapeCache")  
 
 ## Materials on spawned instances
 
-- [tested] Two volumes spawned the same cube with two unlit materials, one with the flag and one without. In the game process's engine screenshot the flagged material drew its colour (about 41,000 red pixels, none on the other side) and the other drew the default grey. The log said `Material /Game/Pcg/M_Unflagged.M_Unflagged missing usage flag InstancedStaticMeshes! Default Material will be used in game.` (`Source/Runtime/Engine/Private/Materials/Material.cpp` line 1945).
-- [documented] The editor sets a missing flag itself only when `GIsEditor` is true and no play session runs (`Material.cpp` lines 1883 to 1893). [tested] A rendering editor logged `needed to set usage flag InstancedStaticMeshes` on the first generation.
-- Set it on the asset and save: `mat.set_editor_property("used_with_instanced_static_meshes", True)`, then `unreal.MaterialEditingLibrary.recompile_material(mat)`.
+- [tested] Two volumes spawned the cube with unlit materials (flagged vs unflagged). In the `-game` screenshot, the flagged material drew ~41,000 red pixels and the unflagged drew default grey; log: `Material /Game/Pcg/M_Unflagged.M_Unflagged missing usage flag InstancedStaticMeshes! Default Material will be used in game.` (`Source/Runtime/Engine/Private/Materials/Material.cpp:1945`).
+- [documented] The editor auto-sets the flag only when `GIsEditor` is true and no play session runs (`Material.cpp:1883-1893`); [tested] a rendering editor logged `needed to set usage flag InstancedStaticMeshes` on first generation.
+- Set and save: `mat.set_editor_property("used_with_instanced_static_meshes", True)`, then `unreal.MaterialEditingLibrary.recompile_material(mat)`.
 
 ## Static Mesh Spawner from Python
 
@@ -61,19 +61,25 @@ settings.set_editor_property("seed", 5)
 
 ## Test variants before a long build
 
-Build N small graph variants after Get Landscape Data, generate each on a test volume, and log the point count, the density spread and the ISM instance count. `pcg_experiments.py` does this; a chain that empties its output shows up in one run.
+Build N small graph variants after Get Landscape Data, generate each on a test volume, and log point count, density spread and ISM count (`pcg_experiments.py`):
 
 ```python
 graph, nodes = pc.build_variant("V1", [(unreal.PCGSurfaceSamplerSettings, {"points_per_squared_meter": 0.01}), (unreal.PCGSpatialNoiseSettings, {})], spawner=(mesh, None))
 vol, comp = pc.spawn_volume("V1", center, half_x, half_y, half_z, graph)
-result = yield from pc.generate_and_count(vol, comp)   # completed, instances, points
+result = yield from pc.generate_and_count(vol, comp)
 ```
 
-Read points with `unreal.PCGDataFunctionLibrary.get_typed_inputs(collection, unreal.PCGBasePointData)[0]`; `PCGTaggedData` does not expose its data.
+Read points via `unreal.PCGDataFunctionLibrary.get_typed_inputs(collection, unreal.PCGBasePointData)[0]` (`PCGTaggedData` hides its data).
+
+## Loaded cache first-tick and component identity
+
+- [general] A loaded `PCGComponent` cache is in memory before it is tick-ready: yield 1 editor tick (`run_stages`) before querying cache persistence or outputs, and never save disposable memory edits after a failed persistence query on load.
+- [documented] A default `UPCGComponent` name on `APCGVolume` can contain a single internal space (`PCG Component`).
+- [general] Preserve a valid single internal space when validating `PCG Component` identity rather than blind-trimming whitespace; reject leading, trailing, doubled, or package-path spaces.
 
 ## Not verified
 
-- The material fallback in Play-In-Editor was not run. The cooked game, `GENERATE_AT_RUNTIME` and a partitioned map were run and are in [PCG in a cooked game](unreal-pcg-cooked-game.md); the Landscape cache rules above were not repeated in a cooked game. A later Landscape graph gave 0 points in `-nullrhi` editors and 1209 in a rendering editor, on a Landscape from an editor module; the Perlin counts above come from `-nullrhi` editors with a copied engine sample Landscape. The cause of the difference is not isolated ([World Partition Landscape](unreal-world-partition-landscape.md)).
+- Play-In-Editor material fallback and the 1-tick loaded-cache readiness sequence were not run here. Cooked `GENERATE_AT_RUNTIME` and partitioned streaming: [PCG in a cooked game](unreal-pcg-cooked-game.md) (Landscape cache rules above were not repeated cooked). On an editor-module Landscape, a Landscape graph gave 0 points in `-nullrhi` and 1209 in a rendering editor, vs the `-nullrhi` Perlin counts above on a copied engine Landscape ([World Partition Landscape](unreal-world-partition-landscape.md)).
 
 ## Sources
 
