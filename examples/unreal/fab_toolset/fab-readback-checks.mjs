@@ -108,7 +108,9 @@ export function redactPaths(value, replacements = []) {
       .replace(/<home>(?:[\\/][^"'<>|\r\n]*)?/g, '<path>')
       // To the end of the quote or line, spaces included: a folder name may hold one.
       .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^"'<>|\r\n]*/g, '<path>')
-      .replace(/(?<![A-Za-z0-9:])[\\/]{2}[^\s"'<>|\\/]+[\\/][^"'<>|\r\n]*/g, '<path>');
+      .replace(/(?<![A-Za-z0-9:])[\\/]{2}[^\s"'<>|\\/]+[\\/][^"'<>|\r\n]*/g, '<path>')
+      // POSIX OS temp/system paths (keeps Unreal /Game, /Engine, /Script package paths intact).
+      .replace(/(?<![A-Za-z0-9_./-])\/(?:tmp|var|private|opt|etc|usr)\/[^"'<>|\r\n]*/g, '<path>');
   }
   if (Array.isArray(value)) return value.map((v) => redactPaths(v, replacements));
   if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPaths(v, replacements)]));

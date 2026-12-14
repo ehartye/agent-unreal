@@ -338,6 +338,7 @@ test('editor text is redacted before it enters the record: no machine path survi
   assert.equal(r.meshes[0].asset, `${CRATE}/SM_Crate.SM_Crate`, 'package paths are kept');
   assert.deepEqual(r.problems.filter((x) => x.startsWith('editor:')).map((x) => x.replace(/^.*?(<path>|<project>).*$/, '$1')), ['<path>', '<path>', '<path>']);
   assert.deepEqual(redactPaths({ n: 1, list: ['/Game/A/B', true] }), { n: 1, list: ['/Game/A/B', true] });
+  assert.equal(redactPaths("missing '/tmp/fab-readback-test-123/with space/missing.py'"), "missing '<path>'");
 });
 
 test('editor facts fill classes, meshes and materials and carry their problems', (t) => {
