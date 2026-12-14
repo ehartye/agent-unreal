@@ -1,7 +1,7 @@
 /** @lane merge @subject skills @subject scripts/lint-skills.mjs @subject scripts/check.mjs @subject README.md */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { DEFAULTS, discoverSkills, libraryReport, lintSkill, listingLength, parseFrontmatter } from './lint-skills.mjs';
 import { DIFF_AWARE, STRICTNESS } from './check.mjs';
@@ -386,4 +386,83 @@ test('adversarial and differently-phrased prompts route to the right skill witho
       `expected "${prompt}" top score (${ranked[0].name}: ${ranked[0].score}) to strictly beat runner-up (${ranked[1].name}: ${ranked[1].score})`,
     );
   }
+});
+
+// --- 4. Paired claude plugin eval Suite Structural Invariants ---------------------------------------------------------
+
+test('evals/ suite is shell-free, covers all 16 skills plus >= 4 negative cases, and ignores evals/results/', () => {
+  const gitignore = readRepoFile('.gitignore');
+  assert.match(gitignore, /^evals\/results\/$/m, '.gitignore must exclude evals/results/');
+
+  const evalsDir = join(ROOT, 'evals');
+  assert.equal(existsSync(evalsDir), true, 'evals/ directory must exist');
+
+  const caseDirs = readdirSync(evalsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'results' && d.name !== 'mocks')
+    .map((d) => d.name)
+    .sort();
+  assert.ok(caseDirs.length >= 20, `expected >= 20 eval cases, got ${caseDirs.length}`);
+
+  const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'Skill']);
+  const VALID_GRADER_TYPES = new Set(['tool_used', 'llm', 'regex']);
+  const coveredPositive = new Set();
+  let negativeCount = 0;
+
+  for (const name of caseDirs) {
+    const caseDir = join(evalsDir, name);
+    const promptPath = join(caseDir, 'prompt.md');
+    assert.equal(existsSync(promptPath), true, `${name}: missing prompt.md`);
+
+    const promptText = readFileSync(promptPath, 'utf8');
+    const fm = parseFrontmatter(promptText);
+    assert.ok(fm, `${name}: prompt.md must have frontmatter`);
+    const promptBody = promptText.split(/\r?\n/).slice(fm.endLine).join('\n').trim();
+    assert.ok(promptBody.length > 20, `${name}: prompt.md body must be non-empty`);
+
+    const toolsMatch = /^allowed_tools:\s*\[([^\]]*)\]/m.exec(promptText);
+    assert.ok(toolsMatch, `${name}: prompt.md must declare allowed_tools`);
+    const tools = toolsMatch[1].split(',').map((t) => t.trim()).filter(Boolean);
+    assert.ok(tools.length > 0, `${name}: allowed_tools must not be empty`);
+    for (const tool of tools) {
+      assert.ok(READ_ONLY_TOOLS.has(tool), `${name}: non-read-only tool "${tool}" breaks native Windows evals`);
+    }
+
+    const tagsMatch = /^tags:\s*\[([^\]]*)\]/m.exec(promptText);
+    const tags = tagsMatch ? tagsMatch[1].split(',').map((t) => t.trim()).filter(Boolean) : [];
+    const isNegative = tags.includes('negative');
+
+    const gradersDir = join(caseDir, 'graders');
+    assert.equal(existsSync(gradersDir), true, `${name}: missing graders/`);
+    const graderFiles = readdirSync(gradersDir).filter((f) => f.endsWith('.md')).sort();
+    assert.ok(graderFiles.length >= 1, `${name}: must have at least one grader`);
+
+    let hasNegativeQuiet = false;
+    for (const gf of graderFiles) {
+      const gText = readFileSync(join(gradersDir, gf), 'utf8');
+      const gFm = parseFrontmatter(gText);
+      assert.ok(gFm, `${name}/${gf}: grader must have frontmatter`);
+      assert.ok(VALID_GRADER_TYPES.has(gFm.data.type), `${name}/${gf}: unsupported grader type "${gFm.data.type}"`);
+
+      if (gFm.data.type === 'tool_used' && gFm.data.tool === 'Skill') {
+        const inputMatch = gFm.data.input_match ?? '';
+        if (isNegative) {
+          if (String(gFm.data.min) === '0' && String(gFm.data.max) === '0' && gFm.data.arm === 'both') {
+            hasNegativeQuiet = true;
+          }
+        } else if (String(gFm.data.min ?? '1') === '1' && !gFm.data.max) {
+          for (const skill of EXPECTED_SKILLS) {
+            if (inputMatch.includes(skill)) coveredPositive.add(skill);
+          }
+        }
+      }
+    }
+
+    if (isNegative) {
+      assert.equal(hasNegativeQuiet, true, `${name}: negative case must have a Skill quiet grader with min: 0, max: 0, arm: both`);
+      negativeCount++;
+    }
+  }
+
+  assert.deepEqual([...coveredPositive].sort(), EXPECTED_SKILLS, 'every skill must have a positive trigger eval case');
+  assert.ok(negativeCount >= 4, `expected >= 4 negative eval cases, got ${negativeCount}`);
 });

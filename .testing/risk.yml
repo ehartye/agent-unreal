@@ -59,3 +59,6 @@ areas:
   - path: docs/**
     tier: low
     why: Sample-scene record and images.
+  - path: evals/**
+    tier: low
+    why: Paired skill eval prompts and rubrics for on-demand claude plugin eval runs; structural and hygiene checks run in the merge lane.

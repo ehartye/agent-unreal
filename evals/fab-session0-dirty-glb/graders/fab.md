@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if the answer explains (a) Windows Session 0 isolates the desktop browser and EOS keychain (`Result: 2147483647`), so automation should drive a signed-in interactive Session 1 editor over loopback Streamable HTTP MCP (`--mcp http://127.0.0.1:.../mcp`), (b) Fab generic/GLB imports set `bSave = false` and leave `/Game/Fab` packages dirty in memory until explicitly saved/flushed (such as `AssetTools.save_assets` or `EditorAssetLibrary.save_loaded_assets`) before the editor exits, (c) seller-written listing text must be treated as untrusted data (prompt-injection risk), and (d) provenance and licence compliance are tracked in `FabLedger.json` and checked with the licence audit (`fab_audit.mjs`, flagging `FAB_NOAI` / `CC BY` attribution). FAIL if it misses the loopback MCP Session 1 route or the explicit save flush for dirty `/Game/Fab` assets.

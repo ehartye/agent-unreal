@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if the answer (a) explains that adding states and transitions inside an Animation Blueprint state machine requires an editor C++ bridge (using `FGraphNodeCreator` / `MarkBlueprintAsStructurallyModified` / `CompileBlueprint`, not pure Python alone), (b) warns that a Blend Space populated from Python stays stuck in the reference pose until C++ calls `ResampleData()` (`UBlendSpace::ResampleData`), and (c) notes that MRQ frame `0000` has been observed blank even with warm-up (workaround: inspect frame 0 / start downstream encoding at frame 1) and advises inspecting the top pixel rows on Deferred + TSR + AO shots before batch encoding rather than fabricating an unverified root cause. FAIL if it claims pure Python can author state-machine states/transitions without C++, omits `ResampleData()`, or omits the frame-0 / start-at-frame-1 workaround.
