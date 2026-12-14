@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if the answer states (a) for MVVM binding via Epic MCP toolsets, the view model must be compiled before calling `CreateViewBinding` (passing empty string `""` for `conversionName` when no converter is used), (b) widget animation tracks and keyframes are not reachable from Epic MCP toolsets or Python (no widget-animation toolset exists and the MovieScene link is not exposed to Python; requires hand-authoring or an editor C++ bridge), (c) Common UI (`CommonGameViewportClient`, `CommonInputSettings`, input action data table, activatable widgets) replaces custom menu focus/gamepad stacks, and (d) `Shot showui` captures widgets/UI in offscreen PIE whereas high-resolution screenshot omits UI. FAIL if it claims MCP or Python can natively add widget animation tracks and keys without C++, or omits `Shot showui`.

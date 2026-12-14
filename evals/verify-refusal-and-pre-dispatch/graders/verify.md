@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if the answer states (a) `requested: {}` is valid only when the check proves an exact zero-action prevalidation refusal with no runtime-condition claim — never remove required `requested` conditions from a gameplay check just to obtain qualification (`environment: null` must stay unqualified and report missing evidence), and (b) `launcher_pre_dispatch_refusal` means validated lifecycle evidence proved `permitIssued: false` after cancellation/timeout precedence and proven drain, while `status: idle` only describes the launcher ownership journal (external engine/build processes can still contend; preserve failed evidence, wait for exclusivity, and run into a fresh output directory). FAIL if it endorses stripping `requested` conditions from a runtime check to make `--verify-receipt` pass.

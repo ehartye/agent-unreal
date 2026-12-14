@@ -1,0 +1,4 @@
+---
+type: llm
+---
+PASS if the answer explains (a) on `Grid3D_Flip_Pool` / `NiagaraFluids` templates, headless `NiagaraComponent.set_variable_*` does not persist over template defaults — instead edit system-level user parameters on the copied system asset with `NiagaraToolset_System.AddUserVariables` (and verify with `GetUserVariables`) before saving, and (b) emitters added via `AddEmitter` to a template-made system start dead even when `GetSystemCompileState` reads `UpToDate` — after the last `AddEmitter`, write a Float or Int stack input (such as `SpawnRate`, burst `Spawn Count`, or `SystemState` `Loop Duration`) to a different value and verify with a simulation cache before saving. FAIL if it misses `NiagaraToolset_System.AddUserVariables` or misses the post-`AddEmitter` Float/Int stack-input write to revive dead emitters.

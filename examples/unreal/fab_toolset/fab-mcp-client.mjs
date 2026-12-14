@@ -181,7 +181,7 @@ export async function executeMcpPlan({
     const init = await postJsonRpc('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'agent-unreal-fab-driver', version: '0.41.0' },
+      clientInfo: { name: 'agent-unreal-fab-driver', version: '0.42.0' },
     });
     if (!init.ok || init.rpcError) {
       adapter.error = init.error ?? init.rpcError?.message ?? 'MCP initialize failed';
@@ -322,7 +322,7 @@ export async function callMcpToolsetTool({
     const init = await postJsonRpc('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'agent-unreal-fab-driver', version: '0.41.0' },
+      clientInfo: { name: 'agent-unreal-fab-driver', version: '0.42.0' },
     });
     if (!init.ok || init.rpcError) {
       return { ok: false, result: null, parsed: null, error: init.error ?? init.rpcError?.message ?? 'MCP initialize failed' };
