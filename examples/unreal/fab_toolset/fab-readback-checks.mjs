@@ -110,7 +110,8 @@ export function redactPaths(value, replacements = []) {
       .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^"'<>|\r\n]*/g, '<path>')
       .replace(/(?<![A-Za-z0-9:])[\\/]{2}[^\s"'<>|\\/]+[\\/][^"'<>|\r\n]*/g, '<path>')
       // POSIX OS temp/system paths (keeps Unreal /Game, /Engine, /Script package paths intact).
-      .replace(/(?<![A-Za-z0-9_./-])\/(?:tmp|var|private|opt|etc|usr)\/[^"'<>|\r\n]*/g, '<path>');
+      .replace(/(["'])\/(?:tmp|var|private|opt|etc|usr)\/[^"'<>|\r\n]*\1/g, '$1<path>$1')
+      .replace(/(?<![A-Za-z0-9_./-])\/(?:tmp|var|private|opt|etc|usr)\/[^\s"'<>|\r\n]*/g, '<path>');
   }
   if (Array.isArray(value)) return value.map((v) => redactPaths(v, replacements));
   if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPaths(v, replacements)]));
