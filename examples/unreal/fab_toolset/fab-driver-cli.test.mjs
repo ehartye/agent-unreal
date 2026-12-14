@@ -146,17 +146,30 @@ test('checkProject: with DisableEnginePluginsByDefault, Fab must be listed and e
   }
 });
 
-test('only a plan with InstallFabListing may keep the editor open, and only when the adapter says it did', () => {
-  const reads = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'FabSignIn', args: {} }]).plan;
+test('only a plan with InstallFabListing or FabSignIn may keep the editor open, and readbackBefore runs only for InstallFabListing', () => {
+  const reads = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }]).plan;
+  const signIn = buildStampedPlan([{ tool: 'FabSignIn', args: {} }]).plan;
   const installs = buildStampedPlan([{ tool: 'SearchFabListings', args: {} }, { tool: 'install_fab_listing', args: INSTALL }]).plan;
   assert.equal(keepsEditorOpen(reads), false);
+  assert.equal(keepsEditorOpen(signIn), true);
   assert.equal(keepsEditorOpen(installs), true);
   assert.equal(keepsEditorOpen(null), false);
-  // The adapter keeps the editor open only once an install was handed off; a refused or failed install makes it quit, and then the
-  // runner waits for the exit like any other run.
+  // The adapter keeps the editor open only once an install was handed off or browser sign-in opened; a refused or failed call
+  // makes it quit, and then the runner waits for the exit like any other run.
   assert.equal(expectsEditorOpen(installs, { editorStaysOpen: true }), true);
-  for (const report of [{ editorStaysOpen: false }, { editorStaysOpen: 'true' }, {}, undefined]) assert.equal(expectsEditorOpen(installs, report), false, JSON.stringify(report));
+  assert.equal(expectsEditorOpen(signIn, { editorStaysOpen: true }), true);
+  for (const report of [{ editorStaysOpen: false }, { editorStaysOpen: 'true' }, {}, undefined]) {
+    assert.equal(expectsEditorOpen(installs, report), false, JSON.stringify(report));
+    assert.equal(expectsEditorOpen(signIn, report), false, JSON.stringify(report));
+  }
   assert.equal(expectsEditorOpen(reads, { editorStaysOpen: true }), false, 'a read-only plan never leaves the editor open');
+  let snapCalls = 0;
+  const snap = () => { snapCalls += 1; return { files: {} }; };
+  assert.deepEqual(readbackBefore(reads, snap), {});
+  assert.deepEqual(readbackBefore(signIn, snap), {});
+  assert.equal(snapCalls, 0, 'FabSignIn must not take a readback before snapshot');
+  assert.deepEqual(readbackBefore(installs, snap), { readback: { before: { files: {} } } });
+  assert.equal(snapCalls, 1);
 });
 
 test('the editor environment drops every FAB_DRIVER_* variable the caller has, in any case, and sets only the runner\'s', () => {

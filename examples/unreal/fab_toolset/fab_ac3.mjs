@@ -21,9 +21,10 @@ import nodePath, { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EXIT, USAGE, ac3OutputProblem, buildAc3Receipt, buildStep1Calls, buildStep2Calls, classifyStep1, classifyStep2,
-  leakedSellerStrings, parseAc3Args, step3PollDecision,
+  hasSignInCompleted, leakedSellerStrings, parseAc3Args, step3PollDecision,
 } from './fab-ac3-checks.mjs';
 import { canonicalPath, checkProject, outputPathFormProblem, outputPathProblem } from './fab-driver-cli-checks.mjs';
+import { ASSET_TOOLS_TOOLSET, findFabAssetsMcp, saveFabAssetsMcp } from './fab-mcp-client.mjs';
 import { machineTermsIn } from './receipt-sanitize.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -61,10 +62,18 @@ function defaultCloseEditor(pid) {
   }
 }
 
-function driverArgsFor({ calls, engine, uproject, reportPath, logsDir, timeout, callTimeout }) {
-  const args = ['--execute', '--engine', engine, '--project', uproject];
+function driverArgsFor({ calls, engine, uproject, mcp, reportPath, logsDir, timeout, callTimeout }) {
+  const args = ['--execute'];
+  if (mcp) {
+    args.push('--mcp', mcp);
+    if (engine) args.push('--engine', engine);
+    if (uproject) args.push('--project', uproject);
+  } else {
+    args.push('--engine', engine, '--project', uproject);
+  }
   for (const c of calls) args.push('--call', c.tool, '--args', JSON.stringify(c.args));
-  args.push('--report', reportPath, '--logs', logsDir, '--timeout', String(timeout), '--call-timeout', String(callTimeout));
+  args.push('--report', reportPath, '--timeout', String(timeout), '--call-timeout', String(callTimeout));
+  if (!mcp && logsDir) args.push('--logs', logsDir);
   return args;
 }
 
@@ -78,6 +87,8 @@ export async function runAc3(argv, deps = {}) {
   const closeEditor = deps.closeEditor ?? defaultCloseEditor;
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? (() => Date.now());
+  const findFabAssets = deps.findFabAssets ?? findFabAssetsMcp;
+  const saveFabAssets = deps.saveFabAssets ?? saveFabAssetsMcp;
   const machineTerms = deps.machineTerms ?? [homedir(), userInfo().username, hostname()];
 
   const parsed = parseAc3Args(argv);
@@ -118,9 +129,9 @@ export async function runAc3(argv, deps = {}) {
     return refuse(`--credits does not name an existing file`);
   }
 
-  // Pre-flight 2: project .uproject must exist and enable PythonScriptPlugin + ToolsetRegistry + Fab.
+  // Pre-flight 2: project .uproject must exist and enable required plugins for the selected route.
   if (!existsSync(uproject) || !statSync(uproject).isFile()) return refuse(`no .uproject file at ${uproject}`);
-  const precondition = checkProject(readText(uproject));
+  const precondition = checkProject(readText(uproject), { route: options.mcp ? 'mcp' : 'python' });
   if (!precondition.ok) return refuse(precondition.errors);
 
   // Pre-flight 3: engine binaries and required plugins must exist (skip filesystem check only if injected in tests).
@@ -140,6 +151,7 @@ export async function runAc3(argv, deps = {}) {
 
   const date = options.date ?? new Date().toISOString().slice(0, 10);
   const mode = options.rehearsal ? 'rehearsal' : 'owner-run';
+  const route = options.mcp ? 'mcp' : 'python';
   const listing = options.listingId ? {
     listingId: options.listingId,
     assetFormat: options.assetFormat,
@@ -153,9 +165,9 @@ export async function runAc3(argv, deps = {}) {
   const driverRuns = [];
   let engineInfo = null;
 
-  const finalize = ({ status, blockedReason = null, exitCode, step1 = null, step2 = null, step3 = null, step4 = null, step5 = null, cleanup = null }) => {
+  const finalize = ({ status, blockedReason = null, exitCode, signIn = null, step1 = null, step2 = null, step3 = null, step4 = null, step5 = null, cleanup = null }) => {
     const receipt = buildAc3Receipt({
-      mode, date, engineInfo, listing, step1, step2, step3, step4, step5, cleanup, status, blockedReason, exitCode, replacements,
+      mode, route, date, engineInfo, listing, signIn, step1, step2, step3, step4, step5, cleanup, status, blockedReason, exitCode, replacements,
     });
     const text = `${JSON.stringify(receipt, null, 2)}\n`;
     const leaked = leakedSellerStrings(text, driverRuns);
@@ -168,39 +180,106 @@ export async function runAc3(argv, deps = {}) {
     return { exitCode, receipt, receiptPath, refused: null };
   };
 
-  // Step 1: SearchFabMyLibrary
+  // Step 1: SearchFabMyLibrary (with optional --sign-in recovery if not-signed-in)
+  const runLibrarySearch = (logsName) => {
+    const reportFile = join(outDir, 'ac3-step1-library.json');
+    const logsDir = join(outDir, logsName);
+    const run = runNode(
+      DRIVER_CLI,
+      driverArgsFor({
+        calls: buildStep1Calls(options), engine, uproject, mcp: options.mcp,
+        reportPath: reportFile, logsDir,
+        timeout: options.timeout, callTimeout: options.callTimeout,
+      }),
+      (options.timeout + 60) * 1000,
+    );
+    const doc = run.json ?? readJson(reportFile);
+    if (doc) {
+      driverRuns.push(doc);
+      engineInfo = {
+        buildVersion: doc.engineInfo?.buildVersion ?? null,
+        fabVersion: doc.engineInfo?.fabVersion ?? null,
+        embeddedPython: doc.adapter?.pythonVersion ?? null,
+        toolsetRegistered: doc.adapter?.isToolsetRegistered ?? null,
+        toolCount: Array.isArray(doc.adapter?.schemaToolNames) ? doc.adapter.schemaToolNames.length : null,
+      };
+    }
+    return classifyStep1(doc);
+  };
+
   say(`ac3 step 1/5: SearchFabMyLibrary (${mode})`);
-  const step1ReportPath = join(outDir, 'ac3-step1-library.json');
-  const step1Logs = join(outDir, 'logs-step1');
-  const step1Run = runNode(
-    DRIVER_CLI,
-    driverArgsFor({
-      calls: buildStep1Calls(options), engine, uproject,
-      reportPath: step1ReportPath, logsDir: step1Logs,
-      timeout: options.timeout, callTimeout: options.callTimeout,
-    }),
-    (options.timeout + 60) * 1000,
-  );
-  const step1Doc = step1Run.json ?? readJson(step1ReportPath);
-  if (step1Doc) {
-    driverRuns.push(step1Doc);
-    engineInfo = {
-      buildVersion: step1Doc.engineInfo?.buildVersion ?? null,
-      fabVersion: step1Doc.engineInfo?.fabVersion ?? null,
-      embeddedPython: step1Doc.adapter?.pythonVersion ?? null,
-      toolsetRegistered: step1Doc.adapter?.isToolsetRegistered ?? null,
-      toolCount: Array.isArray(step1Doc.adapter?.schemaToolNames) ? step1Doc.adapter.schemaToolNames.length : null,
-    };
-  }
-  const step1 = classifyStep1(step1Doc);
+  let step1 = runLibrarySearch('logs-step1');
   say(`  step 1 result: ${step1.state}${step1.error ? ` (${step1.error})` : ''}`);
 
+  let signInSummary = null;
+  if (step1.state === 'not-signed-in' && options.signIn) {
+    say(`ac3 sign-in: launching FabSignIn (waiting up to ${options.signInTimeout}s for browser OAuth "User logged in")`);
+    const signInReportPath = join(outDir, 'ac3-step-signin.json');
+    const signInLogs = join(outDir, 'logs-signin');
+    const signInRun = runNode(
+      DRIVER_CLI,
+      driverArgsFor({
+        calls: [{ tool: 'FabSignIn', args: {} }], engine, uproject,
+        reportPath: signInReportPath, logsDir: signInLogs,
+        timeout: options.timeout, callTimeout: options.callTimeout,
+      }),
+      (options.timeout + 60) * 1000,
+    );
+    const signInDoc = signInRun.json ?? readJson(signInReportPath);
+    if (signInDoc) driverRuns.push(signInDoc);
+    const signInRec = (signInDoc?.records ?? []).find((r) => r?.tool === 'FabSignIn') ?? null;
+    const signInState = signInRec?.state ?? 'no-record';
+    const signInPid = signInDoc?.editor?.staysOpen ? (signInDoc?.editor?.pid ?? null) : null;
+    const signInLogPath = join(signInLogs, 'fab-driver-editor.log');
+    const readLog = deps.readSignInLog ?? (() => readText(signInLogPath));
+    let loggedIn = false;
+    let timedOut = false;
+    let signInClose = { closed: true, method: 'none' };
+
+    if (signInState === 'sign-in-browser-opened' && signInPid) {
+      const signInDeadline = now() + options.signInTimeout * 1000;
+      try {
+        for (;;) {
+          if (hasSignInCompleted(readLog())) { loggedIn = true; break; }
+          if (now() >= signInDeadline) { timedOut = true; break; }
+          await sleep(2000);
+        }
+        if (loggedIn) {
+          say('  FabSignIn: "User logged in" seen in editor log; waiting 3s for EOS PersistentAuth flush...');
+          await sleep(3000);
+        }
+      } finally {
+        signInClose = closeEditor(signInPid);
+        say(`  closed FabSignIn editor (PID ${signInPid}): ${signInClose.closed} via ${signInClose.method}`);
+      }
+    } else if (signInPid) {
+      signInClose = closeEditor(signInPid);
+    }
+
+    signInSummary = {
+      ran: true, state: signInState, loggedIn, timedOut,
+      editorClosed: signInClose.closed, closeMethod: signInClose.method,
+    };
+
+    if (!loggedIn) {
+      const reason = timedOut
+        ? `FabSignIn timed out after ${options.signInTimeout}s waiting for browser authorization`
+        : `FabSignIn did not complete browser sign-in (state=${signInState})`;
+      return finalize({ status: 'not-signed-in', blockedReason: reason, exitCode: EXIT.notOk, signIn: signInSummary, step1 });
+    }
+
+    say('ac3 step 1/5 (retry): SearchFabMyLibrary after FabSignIn');
+    step1 = runLibrarySearch('logs-step1-retry');
+    say(`  step 1 retry result: ${step1.state}${step1.error ? ` (${step1.error})` : ''}`);
+  }
+
   if (step1.state === 'not-signed-in') {
-    say('  OWNER ACTION NEEDED: Fab account is not signed in. Open Unreal Editor, run `Fab.Login` (or sign in via the Fab tab), then re-run fab_ac3.mjs.');
+    say('  OWNER ACTION NEEDED: Fab account is not signed in. Open Unreal Editor, run `Fab.Login` (or sign in via the Fab tab, or pass `--sign-in`), then re-run fab_ac3.mjs.');
     return finalize({
       status: 'not-signed-in',
       blockedReason: 'Fab account is not signed in (SearchFabMyLibrary returned not-signed-in)',
       exitCode: EXIT.notOk,
+      signIn: signInSummary,
       step1,
     });
   }
@@ -209,12 +288,13 @@ export async function runAc3(argv, deps = {}) {
       status: 'failed',
       blockedReason: `Step 1 SearchFabMyLibrary did not succeed: ${step1.state}`,
       exitCode: EXIT.notOk,
+      signIn: signInSummary,
       step1,
     });
   }
   if (options.rehearsal) {
     say('  --rehearsal stops after Step 1 (no install run).');
-    return finalize({ status: 'rehearsal-signed-in', exitCode: EXIT.ok, step1 });
+    return finalize({ status: 'rehearsal-signed-in', exitCode: EXIT.ok, signIn: signInSummary, step1 });
   }
 
   // Step 2: GetFabListingDetails + SearchFabMyLibrary + InstallFabListing
@@ -224,7 +304,7 @@ export async function runAc3(argv, deps = {}) {
   const step2Run = runNode(
     DRIVER_CLI,
     driverArgsFor({
-      calls: buildStep2Calls(options), engine, uproject,
+      calls: buildStep2Calls(options), engine, uproject, mcp: options.mcp,
       reportPath: step2ReportPath, logsDir: step2Logs,
       timeout: options.timeout, callTimeout: options.callTimeout,
     }),
@@ -241,11 +321,14 @@ export async function runAc3(argv, deps = {}) {
       status: 'blocked',
       blockedReason: `Step 2 InstallFabListing stopped with state ${step2.installState}`,
       exitCode: EXIT.notOk,
-      step1, step2,
+      signIn: signInSummary, step1, step2,
     });
   }
 
   // Step 3: Poll fab_readback --no-editor until landed + settled, then close kept editor.
+  // In --mcp mode, GenericAssetImporter.cpp:144 sets UAssetImportTask::bSave = false, leaving imported
+  // /Game/Fab/<Title> assets dirty in memory until saved; when AssetTools is registered, poll find_assets
+  // and call save_assets on ONLY the newly imported /Game/Fab/... paths once they stabilize across two polls.
   say(`ac3 step 3/5: polling fab_readback --no-editor (up to ${options.pollSeconds}s, settle ${options.settleSeconds}s)`);
   const deadlineMs = now() + options.pollSeconds * 1000;
   const settleMs = options.settleSeconds * 1000;
@@ -256,10 +339,45 @@ export async function runAc3(argv, deps = {}) {
   let lastRecord = null;
   let decision = { action: 'wait' };
   let closeResult = { closed: true, method: 'none' };
+  const useMcpAssetTools = Boolean(
+    options.mcp && (
+      deps.findFabAssets
+      || (Array.isArray(step2Doc?.adapter?.registeredToolsets) && step2Doc.adapter.registeredToolsets.includes(ASSET_TOOLS_TOOLSET))
+    ),
+  );
+  const pkgOf = (p) => String(p).split('.')[0];
+  const beforeFabPkgs = new Set(
+    Object.keys(step2Doc?.readback?.before?.files ?? {}).filter((p) => p.startsWith('/Game/Fab/')).map(pkgOf),
+  );
+  const savedFabPaths = new Set();
+  let lastFoundSig = null;
 
   try {
     for (;;) {
       polls += 1;
+      if (useMcpAssetTools) {
+        const found = await findFabAssets({ mcpUrl: options.mcp, folderPath: '/Game/Fab' });
+        if (found.ok) {
+          const newPaths = found.paths.filter((p) => !beforeFabPkgs.has(pkgOf(p)) && !savedFabPaths.has(p));
+          if (newPaths.length > 0) {
+            const foundSig = JSON.stringify(newPaths);
+            if (foundSig === lastFoundSig) {
+              const saved = await saveFabAssets({ mcpUrl: options.mcp, assetPaths: newPaths });
+              if (saved.ok) {
+                for (const p of saved.paths) savedFabPaths.add(p);
+                lastFoundSig = null;
+                say(`  flushed ${saved.paths.length} /Game/Fab asset(s) to disk via MCP AssetTools.save_assets`);
+              } else {
+                say(`  MCP AssetTools.save_assets failed: ${saved.error ?? 'unknown error'}`);
+              }
+            } else {
+              lastFoundSig = foundSig;
+            }
+          } else {
+            lastFoundSig = null;
+          }
+        }
+      }
       const pollArgs = ['--project', uproject, '--install-record', step2ReportPath, '--engine', engine, '--no-editor'];
       const pollRun = runNode(READBACK_CLI, pollArgs, 60000);
       lastRecord = pollRun.json;
@@ -273,7 +391,7 @@ export async function runAc3(argv, deps = {}) {
       await sleep(options.pollInterval * 1000);
     }
   } finally {
-    if (step2.editorStaysOpen && step2.editorPid) {
+    if (!options.mcp && step2.editorStaysOpen && step2.editorPid) {
       closeResult = closeEditor(step2.editorPid);
       say(`  closed kept editor (PID ${step2.editorPid}): ${closeResult.closed} via ${closeResult.method}`);
     }
@@ -296,7 +414,7 @@ export async function runAc3(argv, deps = {}) {
       status: 'failed',
       blockedReason: `Step 3 timed out after ${options.pollSeconds}s waiting for content to land (last state: ${step3.state})`,
       exitCode: EXIT.notOk,
-      step1, step2, step3,
+      signIn: signInSummary, step1, step2, step3,
     });
   }
 
@@ -331,7 +449,7 @@ export async function runAc3(argv, deps = {}) {
       status: 'failed',
       blockedReason: `Step 4 fab_readback exited ${step4.exitCode} (state=${step4.state}, factsRead=${step4.factsRead})`,
       exitCode: EXIT.notOk,
-      step1, step2, step3, step4,
+      signIn: signInSummary, step1, step2, step3, step4,
     });
   }
 
@@ -359,7 +477,7 @@ export async function runAc3(argv, deps = {}) {
     status: overallOk ? 'pass' : 'failed',
     blockedReason: overallOk ? null : `Step 5 fab_audit exited ${step5.exitCode}`,
     exitCode: overallOk ? EXIT.ok : EXIT.notOk,
-    step1, step2, step3, step4, step5,
+    signIn: signInSummary, step1, step2, step3, step4, step5,
   });
 }
 

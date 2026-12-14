@@ -417,8 +417,8 @@ test('buildAc3Receipt sanitizes paths and non-ASCII, and leakedSellerStrings det
     replacements: [[sampleProj, '<project>']],
   });
   assert.equal(receipt.blockedReason, 'Failed at <project> with caf?');
-  const rawRuns = [{ records: [{ result: { title: 'Unique Seller Asset', seller: 'Studio XYZ' } }] }];
-  assert.deepEqual(leakedSellerStrings('clean text', rawRuns), []);
+  const rawRuns = [{ records: [{ result: { listingId: LISTING_ID, title: LISTING_ID } }, { result: { title: 'Unique Seller Asset', seller: 'Studio XYZ' } }] }];
+  assert.deepEqual(leakedSellerStrings(`clean text with ${LISTING_ID}`, rawRuns), []);
   assert.deepEqual(leakedSellerStrings('mentions Unique Seller Asset here', rawRuns), ['Unique Seller Asset']);
   assert.equal(classifyStep1(null).state, 'no-record');
   assert.equal(classifyStep2(null).handedToEditor, false);
@@ -440,4 +440,276 @@ test('committed fab-ac3-rehearsal-receipt.json is sanitized ASCII and records un
   assert.equal(doc.steps.librarySearch.state, 'not-signed-in');
   assert.equal(doc.steps.librarySearch.signedIn, false);
   assert.equal(doc.steps.install, null);
+});
+
+test('committed fab-ac3-receipt.json and fab-ac3-asset-pack-receipt.json are sanitized ASCII MCP passes', () => {
+  for (const [name, expectedFormat] of [
+    ['fab-ac3-receipt.json', 'glb'],
+    ['fab-ac3-asset-pack-receipt.json', 'unreal-engine'],
+  ]) {
+    const raw = readFileSync(join(HERE, name), 'utf8');
+    assert.equal(/^[\x09\x0a\x0d\x20-\x7e]+$/.test(raw), true, `${name} must be pure ASCII`);
+    assert.doesNotMatch(raw, /[A-Za-z]:[\\/]|\\\\\\\\[^\\]|\/Users\/|\/home\//, `${name} must hold no machine or home paths`);
+    assert.doesNotMatch(raw, /5\.8\.[34]|\bCL\s*\d+/i, `${name} must hold no patch/changelist strings`);
+    const doc = JSON.parse(raw);
+    assert.equal(doc.schema, AC3_RECEIPT_SCHEMA, name);
+    assert.equal(doc.mode, 'owner-run', name);
+    assert.equal(doc.route, 'mcp', name);
+    assert.equal(doc.status, 'pass', name);
+    assert.equal(doc.exitCode, EXIT.ok, name);
+    assert.equal(doc.engine.toolsetRegistered, true, name);
+    assert.equal(doc.engine.toolCount, 6, name);
+    assert.equal(doc.listing.assetFormat, expectedFormat, name);
+    assert.equal(doc.steps.librarySearch.ok, true, name);
+    assert.equal(doc.steps.librarySearch.signedIn, true, name);
+    assert.equal(doc.steps.install.handedToEditor, true, name);
+    assert.equal(doc.steps.waitAndClose.settled, true, name);
+    assert.ok(doc.steps.waitAndClose.landedCount > 0, name);
+    assert.equal(doc.steps.readbackAndLedger.factsRead, true, name);
+    assert.equal(doc.steps.audit.exitCode, 0, name);
+  }
+});
+
+test('--sign-in recovers from not-signed-in by launching FabSignIn, polling editor log for User logged in, closing spawned PID, and retrying library search', async (t) => {
+  const root = tempRoot(t);
+  const { uproject } = makeProject(root);
+  const eng = makeFakeEngine(root);
+  const out = join(root, 'evidence');
+  let clock = 0;
+  let closedPid = null;
+  let logReads = 0;
+  let libCalls = 0;
+
+  const res = await runAc3(
+    ['--engine', eng, '--project', uproject, '--out', out, '--rehearsal', '--sign-in', '--sign-in-timeout', '30', '--date', '2026-12-13'],
+    {
+      say: () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      closeEditor: (pid) => { closedPid = pid; return { closed: true, method: 'mock-kill' }; },
+      readSignInLog: () => {
+        logReads += 1;
+        return logReads >= 2 ? 'LogFab: Display: User logged in\n' : 'LogFab: Display: Waiting for OAuth...\n';
+      },
+      machineTerms: ['SomeFakeUserName'],
+      runNode: (script, args) => {
+        if (args.includes('FabSignIn')) {
+          const d = makeDriverRun([
+            makeRecord({ tool: 'FabSignIn', args: {}, raw: pythonOk({ status: 'browser-opened', message: 'Browser opened.' }) }),
+          ], { editor: { exit: null, staysOpen: true, pid: 5151 } });
+          return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        libCalls += 1;
+        if (libCalls === 1) {
+          const d = makeDriverRun([makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 5 }, raw: pythonError('Not signed in to Fab. Use fab_sign_in to sign in, then try again.') })]);
+          return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        const d = makeDriverRun([makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 5 }, raw: pythonOk({ query: '', results: [{ listingId: LISTING_ID, title: 'Owned', seller: 'Studio', listingType: '3d-model' }] }) })]);
+        return { status: 0, stdout: JSON.stringify(d), stderr: '', json: d };
+      },
+    },
+  );
+  assert.equal(res.exitCode, EXIT.ok);
+  assert.equal(closedPid, 5151);
+  assert.equal(libCalls, 2);
+  assert.equal(res.receipt.status, 'rehearsal-signed-in');
+  assert.equal(res.receipt.steps.signIn.loggedIn, true);
+  assert.equal(res.receipt.steps.signIn.editorClosed, true);
+  assert.equal(res.receipt.steps.librarySearch.ok, true);
+});
+
+test('--sign-in timeout closes spawned FabSignIn PID and exits 1', async (t) => {
+  const root = tempRoot(t);
+  const { uproject } = makeProject(root);
+  const eng = makeFakeEngine(root);
+  const out = join(root, 'evidence');
+  let clock = 0;
+  let closedPid = null;
+
+  const res = await runAc3(
+    ['--engine', eng, '--project', uproject, '--out', out, '--rehearsal', '--sign-in', '--sign-in-timeout', '4', '--date', '2026-12-13'],
+    {
+      say: () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      closeEditor: (pid) => { closedPid = pid; return { closed: true, method: 'mock-kill' }; },
+      readSignInLog: () => 'LogFab: still waiting...\n',
+      machineTerms: ['SomeFakeUserName'],
+      runNode: (script, args) => {
+        if (args.includes('FabSignIn')) {
+          const d = makeDriverRun([
+            makeRecord({ tool: 'FabSignIn', args: {}, raw: pythonOk({ status: 'browser-opened', message: 'Browser opened.' }) }),
+          ], { editor: { exit: null, staysOpen: true, pid: 5252 } });
+          return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        const d = makeDriverRun([makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 5 }, raw: pythonError('Not signed in to Fab. Use fab_sign_in to sign in, then try again.') })]);
+        return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+      },
+    },
+  );
+  assert.equal(res.exitCode, EXIT.notOk);
+  assert.equal(closedPid, 5252);
+  assert.equal(res.receipt.status, 'not-signed-in');
+  assert.equal(res.receipt.steps.signIn.timedOut, true);
+  assert.equal(res.receipt.steps.signIn.editorClosed, true);
+});
+
+test('--mcp forwards loopback URL, skips closeEditor in Step 3, records route mcp, and refuses non-loopback URLs', async (t) => {
+  assert.equal(parseAc3Args(['--engine', 'E', '--project', 'P.uproject', '--out', 'O', '--rehearsal', '--mcp', 'https://fab.com/mcp']).ok, false);
+
+  const root = tempRoot(t);
+  const { uproject } = makeProject(root, {
+    plugins: [
+      { Name: 'ModelContextProtocol', Enabled: true },
+      { Name: 'PythonScriptPlugin', Enabled: true },
+      { Name: 'ToolsetRegistry', Enabled: true },
+      { Name: 'Fab', Enabled: true },
+    ],
+  });
+  const eng = makeFakeEngine(root);
+  const out = join(root, 'evidence');
+  let clock = 1000;
+  let closeCalled = false;
+  const seenMcpArgs = [];
+
+  const res = await runAc3(
+    [
+      '--engine', eng, '--project', uproject, '--out', out,
+      '--mcp', 'http://127.0.0.1:8766/mcp',
+      '--listing-id', LISTING_ID, '--asset-format', 'glb',
+      '--visibility', 'private', '--poll-seconds', '30', '--poll-interval', '5', '--settle-seconds', '0',
+      '--date', '2026-12-14',
+    ],
+    {
+      say: () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      closeEditor: () => { closeCalled = true; return { closed: true, method: 'should-not-run' }; },
+      machineTerms: ['SomeFakeUserName'],
+      runNode: (script, args) => {
+        if (script.endsWith('fab_driver.mjs')) {
+          seenMcpArgs.push(args);
+          if (!args.includes('InstallFabListing')) {
+            const d = { ...makeDriverRun([makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 5 }, raw: pythonOk({ query: '', results: [] }) })]), launched: false, route: 'mcp' };
+            return { status: 0, stdout: JSON.stringify(d), stderr: '', json: d };
+          }
+          const d = {
+            ...makeDriverRun([
+              makeRecord({ tool: 'GetFabListingDetails', args: { listingId: LISTING_ID }, raw: pythonOk({ listingId: LISTING_ID, title: 'T', seller: 'S', listingType: '3d-model' }) }),
+              makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 24 }, raw: pythonOk({ query: '', results: [] }) }),
+              makeRecord({ tool: 'InstallFabListing', args: { listingId: LISTING_ID, assetFormat: 'glb' }, raw: pythonOk({ listingId: LISTING_ID, assetFormat: 'glb', title: 'T', status: 'handed-to-editor', kind: 'content', message: 'ok' }) }),
+            ], { editor: { launched: false, route: 'mcp', exit: null, staysOpen: true, pid: null } }),
+            launched: false, route: 'mcp',
+          };
+          return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        if (script.endsWith('fab_readback.mjs') && args.includes('--no-editor')) {
+          const rec = { state: 'landed', landedPaths: ['/Game/Fab/Rock/SM_Rock'], added: ['Content/Fab/Rock/SM_Rock.uasset'], changed: [], removed: [] };
+          return { status: 0, stdout: JSON.stringify(rec), stderr: '', json: rec };
+        }
+        if (script.endsWith('fab_readback.mjs') && args.includes('--ledger')) {
+          const doc = {
+            schema: 'agent-unreal-fab-readback-run@1',
+            readback: { state: 'landed', factsRead: true, factsNotReadReason: null, landedPaths: ['/Game/Fab/Rock/SM_Rock'], classes: { StaticMesh: 1 }, meshes: [], materials: [] },
+            ledger: { action: 'created', path: '<project>/FabLedger.json' },
+          };
+          return { status: 0, stdout: JSON.stringify(doc), stderr: '', json: doc };
+        }
+        const doc = { schema: 'agent-unreal-fab-audit@1', visibility: { value: 'private', method: 'declared', detail: '--visibility private' }, git: { state: 'not-a-checkout', detail: 'not a git checkout' }, findings: [], summary: { error: 0, warning: 0, info: 0 }, exitCode: 0 };
+        return { status: 0, stdout: JSON.stringify(doc), stderr: '', json: doc };
+      },
+    },
+  );
+  assert.equal(res.exitCode, EXIT.ok);
+  assert.equal(closeCalled, false, 'MCP mode must never kill the user editor');
+  assert.equal(res.receipt.route, 'mcp');
+  assert.equal(seenMcpArgs.length, 2);
+  assert.ok(seenMcpArgs.every((a) => a.includes('--mcp') && a.includes('http://127.0.0.1:8766/mcp')));
+});
+
+test('--mcp Step 3 flushes newly imported /Game/Fab assets via AssetTools.save_assets once stabilized across two polls', async (t) => {
+  const root = tempRoot(t);
+  const { uproject } = makeProject(root, {
+    plugins: [
+      { Name: 'ModelContextProtocol', Enabled: true },
+      { Name: 'PythonScriptPlugin', Enabled: true },
+      { Name: 'ToolsetRegistry', Enabled: true },
+      { Name: 'Fab', Enabled: true },
+    ],
+  });
+  const eng = makeFakeEngine(root);
+  const out = join(root, 'evidence');
+  let clock = 1000;
+  let findCalls = 0;
+  const savedBatches = [];
+  let flushed = false;
+
+  const res = await runAc3(
+    [
+      '--engine', eng, '--project', uproject, '--out', out,
+      '--mcp', 'http://127.0.0.1:8000/mcp',
+      '--listing-id', LISTING_ID, '--asset-format', 'glb',
+      '--visibility', 'private', '--poll-seconds', '60', '--poll-interval', '5', '--settle-seconds', '0',
+      '--date', '2026-12-14',
+    ],
+    {
+      say: () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      machineTerms: ['SomeFakeUserName'],
+      findFabAssets: async () => {
+        findCalls += 1;
+        // Poll 1: only pre-existing asset; Poll 2 & 3: new asset appears and stabilizes
+        const paths = findCalls === 1
+          ? ['/Game/Fab/Old/SM_Old']
+          : ['/Game/Fab/Old/SM_Old', '/Game/Fab/NewRock/SM_NewRock'];
+        return { ok: true, paths, error: null };
+      },
+      saveFabAssets: async ({ assetPaths }) => {
+        savedBatches.push(assetPaths);
+        flushed = true;
+        return { ok: true, saved: true, paths: assetPaths, error: null };
+      },
+      runNode: (script, args) => {
+        if (script.endsWith('fab_driver.mjs') && !args.includes('InstallFabListing')) {
+          const d = { ...makeDriverRun([makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 5 }, raw: pythonOk({ query: '', results: [] }) })]), launched: false, route: 'mcp' };
+          return { status: 0, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        if (script.endsWith('fab_driver.mjs')) {
+          const d = {
+            ...makeDriverRun([
+              makeRecord({ tool: 'GetFabListingDetails', args: { listingId: LISTING_ID }, raw: pythonOk({ listingId: LISTING_ID, title: 'T', seller: 'S', listingType: '3d-model' }) }),
+              makeRecord({ tool: 'SearchFabMyLibrary', args: { count: 24 }, raw: pythonOk({ query: '', results: [] }) }),
+              makeRecord({ tool: 'InstallFabListing', args: { listingId: LISTING_ID, assetFormat: 'glb' }, raw: pythonOk({ listingId: LISTING_ID, assetFormat: 'glb', title: 'T', status: 'handed-to-editor', kind: 'content', message: 'ok' }) }),
+            ], {
+              editor: { launched: false, route: 'mcp', exit: null, staysOpen: true, pid: null },
+              adapter: { registeredToolsets: ['FabToolset.FabToolset', 'editor_toolset.toolsets.asset.AssetTools'] },
+              readback: { before: { files: { '/Game/Fab/Old/SM_Old': { size: 10, mtimeMs: 1 } } } },
+            }),
+            launched: false, route: 'mcp',
+          };
+          return { status: 1, stdout: JSON.stringify(d), stderr: '', json: d };
+        }
+        if (script.endsWith('fab_readback.mjs') && args.includes('--no-editor')) {
+          const rec = flushed
+            ? { state: 'landed', landedPaths: ['/Game/Fab/NewRock/SM_NewRock'], added: ['Content/Fab/NewRock/SM_NewRock.uasset'], changed: [], removed: [] }
+            : { state: 'nothing-landed', landedPaths: [], added: [], changed: [], removed: [] };
+          return { status: flushed ? 0 : 1, stdout: JSON.stringify(rec), stderr: '', json: rec };
+        }
+        if (script.endsWith('fab_readback.mjs') && args.includes('--ledger')) {
+          const doc = {
+            schema: 'agent-unreal-fab-readback-run@1',
+            readback: { state: 'landed', factsRead: true, factsNotReadReason: null, landedPaths: ['/Game/Fab/NewRock/SM_NewRock'], classes: { StaticMesh: 1 }, meshes: [], materials: [] },
+            ledger: { action: 'created', path: '<project>/FabLedger.json' },
+          };
+          return { status: 0, stdout: JSON.stringify(doc), stderr: '', json: doc };
+        }
+        const doc = { schema: 'agent-unreal-fab-audit@1', visibility: { value: 'private', method: 'declared', detail: '--visibility private' }, git: { state: 'not-a-checkout', detail: 'not a git checkout' }, findings: [], summary: { error: 0, warning: 0, info: 0 }, exitCode: 0 };
+        return { status: 0, stdout: JSON.stringify(doc), stderr: '', json: doc };
+      },
+    },
+  );
+  assert.equal(res.exitCode, EXIT.ok);
+  assert.equal(findCalls, 3, 'polled once empty, twice with new asset before saving');
+  assert.deepEqual(savedBatches, [['/Game/Fab/NewRock/SM_NewRock']], 'only newly imported /Game/Fab/ asset saved, never pre-existing or []');
 });

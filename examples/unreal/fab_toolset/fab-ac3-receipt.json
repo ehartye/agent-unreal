@@ -1,0 +1,89 @@
+{
+  "schema": "agent-unreal-fab-ac3@1",
+  "mode": "owner-run",
+  "route": "mcp",
+  "date": "2026-12-14",
+  "status": "pass",
+  "blockedReason": null,
+  "exitCode": 0,
+  "engine": {
+    "buildVersion": null,
+    "fabVersion": null,
+    "embeddedPython": null,
+    "toolsetRegistered": true,
+    "toolCount": 6
+  },
+  "listing": {
+    "listingId": "81e34e7d-d23a-43c3-a9e0-b44265a21d3f",
+    "assetFormat": "glb",
+    "engineVersion": null,
+    "distributionMethod": null
+  },
+  "steps": {
+    "librarySearch": {
+      "ran": true,
+      "ok": true,
+      "state": "ok",
+      "signedIn": true,
+      "error": null,
+      "resultCount": 5,
+      "hasNextCursor": true,
+      "listingTypes": [
+        "3d-model",
+        "tutorials-examples"
+      ],
+      "editorSeconds": 3
+    },
+    "install": {
+      "ran": true,
+      "detailsState": "ok",
+      "libraryState": "ok",
+      "installState": "install-started",
+      "installError": null,
+      "handedToEditor": true,
+      "editorStaysOpen": true,
+      "beforeFileCount": 11
+    },
+    "waitAndClose": {
+      "ran": true,
+      "polls": 5,
+      "state": "landed",
+      "landedCount": 11,
+      "settled": true,
+      "timedOut": false,
+      "editorClosed": true,
+      "closeMethod": "none"
+    },
+    "readbackAndLedger": {
+      "ran": true,
+      "exitCode": 0,
+      "state": "landed",
+      "factsRead": true,
+      "factsNotReadReason": null,
+      "landedCount": 11,
+      "classes": {
+        "MaterialInstanceConstant": 6,
+        "StaticMesh": 2,
+        "Texture2D": 3
+      },
+      "meshCount": 2,
+      "materialCount": 6,
+      "ledgerAction": "updated"
+    },
+    "audit": {
+      "ran": true,
+      "exitCode": 0,
+      "visibility": "private",
+      "gitState": "not-a-checkout",
+      "summary": {
+        "error": 0,
+        "warning": 0,
+        "info": 1
+      },
+      "findingCodes": [
+        "info:NOT_A_CHECKOUT"
+      ]
+    }
+  },
+  "cleanup": null
+}

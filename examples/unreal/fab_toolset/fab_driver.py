@@ -65,6 +65,7 @@ VALIDATED_BY = "fab-driver-checks.mjs#planCalls"
 # The six callable tools (fab-driver-checks.mjs TOOLS); this script's own allowlist, intersected with the plan's allowedTools.
 TOOLS = ("SearchFabListings", "SearchFabSellers", "GetFabListingDetails", "SearchFabMyLibrary", "InstallFabListing", "FabSignIn")
 INSTALL = "InstallFabListing"
+SIGN_IN = "FabSignIn"
 # The tools a cursor can chain between (fab-driver-plan.mjs PAGED).
 PAGED = ("SearchFabListings", "SearchFabSellers", "SearchFabMyLibrary")
 # The formats InstallFabListing installs, case-sensitive (fab-driver-checks.mjs INSTALLABLE_FORMATS).
@@ -82,7 +83,7 @@ report = {
     "toolset": TOOLSET,
     "calls": [],
 }
-state = {"t": 0.0, "phase": "settle", "step": 0, "pending": None, "issued_at": 0.0, "handle": None, "install_started": False}
+state = {"t": 0.0, "phase": "settle", "step": 0, "pending": None, "issued_at": 0.0, "handle": None, "install_started": False, "sign_in_started": False}
 plan = {}
 
 
@@ -224,6 +225,9 @@ def poll():
         if entry["tool"] == INSTALL and (decoded_value(entry) or {}).get("status") in INSTALL_STARTED:
             # The engine handed a download to the editor: from here a quit would abort it.
             state["install_started"] = True
+        if entry["tool"] == SIGN_IN and (decoded_value(entry) or {}).get("status") == "browser-opened":
+            # EOS opened the AccountPortal browser flow and listens on localhost for the OAuth redirect.
+            state["sign_in_started"] = True
     elif result is None or state["t"] - state["issued_at"] > CALL_TIMEOUT:
         entry["complete"] = False
         entry["error"] = ""
@@ -250,7 +254,7 @@ def finish():
     if pending is not None and pending[0].get("tool") == INSTALL:
         # An exception while an install was pending: it may have handed a download to the editor already.
         state["install_started"] = True
-    keep_open = os.environ.get("FAB_DRIVER_KEEP_OPEN") == "1" or state["install_started"]
+    keep_open = os.environ.get("FAB_DRIVER_KEEP_OPEN") == "1" or state["install_started"] or state["sign_in_started"]
     report["editorStaysOpen"] = bool(keep_open)
     try:
         if state["handle"] is not None:
@@ -267,6 +271,8 @@ def finish():
     finally:
         if state["install_started"]:
             unreal.log("[fab_driver] the editor stays open: InstallFabListing handed a download to it, and quitting would abort it")
+        elif state["sign_in_started"]:
+            unreal.log("[fab_driver] the editor stays open: FabSignIn opened browser OAuth, and quitting would abort the callback")
         if not keep_open:
             unreal.SystemLibrary.execute_console_command(None, "QUIT_EDITOR")
 

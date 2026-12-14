@@ -788,16 +788,31 @@ pwsh -NoProfile -File examples/unreal/engine_lock/with-engine-lock.ps1 node exam
 - [general] Raw reports and editor logs stay in `--out` (do not commit them). The sanitised ASCII receipt
   (`--receipt`, default `<out>/fab-ac3-receipt.json`) strips machine paths and refuses to write if any seller-written string
   or machine term leaks into it.
+- [tested] **Loopback MCP route (`--mcp http://127.0.0.1:8000/mcp`):** On a Windows SSH / Session 0 host where a spawned
+  headless editor cannot read the desktop user's EOS keychain (`Result: 2147483647` / `EOS_UnexpectedError`) or open a
+  browser on the interactive desktop, start a signed-in desktop editor with
+  `-ModelContextProtocolStartServer` (Epic's default port is `8000`; override with `-ModelContextProtocolPort=<N>`) and
+  pass `--mcp http://127.0.0.1:8000/mcp` to `fab_driver.mjs --execute` or `fab_ac3.mjs`. Only loopback HTTP URLs
+  (`127.0.0.1`, `localhost`, `[::1]`) with an explicit port are accepted; `fab-mcp.test.mjs` covers URL refusal,
+  `Mcp-Session-Id` handshake, tool search, cursor chaining, SSE framing, `AssetTools` save-flushing and CLI `--mcp`
+  execution against a loopback mock server.
+- [tested] **Dirty-in-memory generic import (`GenericAssetImporter.cpp:144`):** `FFabGenericImporter::ImportAsset` sets
+  `UAssetImportTask::bSave = false`, leaving imported `/Game/Fab/<Title>` assets dirty in editor memory until saved via
+  `editor_toolset.toolsets.asset.AssetTools.save_assets` over MCP (passing only the newly imported `/Game/Fab/...`
+  paths, never `[]`) or Python `EditorAssetLibrary`. In `--mcp` mode, `fab_ac3.mjs` Step 3 polls `AssetTools.find_assets`
+  under `/Game/Fab` and calls `save_assets` on stabilized new paths so `Content/Fab/.../*.uasset` flushes to disk before
+  `fab_readback.mjs` and `fab_audit.mjs`.
+- [tested] **Signed-in AC3 pass (`fab-ac3-receipt.json`, `fab-ac3-asset-pack-receipt.json`, 2026-12-14):** Ran end-to-end
+  over `http://127.0.0.1:8000/mcp` (`SearchFabMyLibrary`, `GetFabListingDetails`, `InstallFabListing` `glb`
+  `handed-to-editor` + MCP `AssetTools.save_assets` flush of 11 `/Game/Fab` assets + `fab_readback` `factsRead: true` +
+  `FabLedger.json` + `fab_audit` exit `0`, plus UE 5.8 `asset_pack` landing 401 assets and triggering `warning:FAB_NOAI`).
 
 ## Not covered
 
-- [general] Signed-in tools (library, listing details, install) and sign-in itself, natively; the install path's
-  keep-open lifecycle; a read-back and ledger entry of a real Fab install (the rehearsal placed engine sample content by
-  script), which is for the owner to run with a signed-in account; the timeout path of `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which
-  no native run has hit; the MCP route
-  (`ModelContextProtocol` plugin), which `decodeResult` also accepts but the probe did not use; Linux and Mac; a
-  source-built engine. The licence audit has run only on synthetic fixtures, never on a project with real Fab installs, and
-  its `gh` visibility lookup has not been exercised against a real repository.
+- [general] Unexercised `InstallFabListing` error branches (`choose-file`, `not-owned`, `eula-not-accepted`,
+  `already-in-progress`) natively; the Python-route keep-open install editor lifecycle; the timeout path of
+  `fab_driver.mjs` (stopping the editor it started with `taskkill /T /F`), which no native run has hit; Linux and Mac; a
+  source-built engine; and `fab_audit.mjs`'s `gh` visibility lookup against a real remote repository.
 
 See [`build_matrix/README.md`](build_matrix/README.md) for whether enabling Fab with or without ToolsetRegistry breaks a C++
 project build.

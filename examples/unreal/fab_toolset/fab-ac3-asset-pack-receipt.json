@@ -1,0 +1,124 @@
+{
+  "schema": "agent-unreal-fab-ac3@1",
+  "mode": "owner-run",
+  "route": "mcp",
+  "date": "2026-12-14",
+  "status": "pass",
+  "blockedReason": null,
+  "exitCode": 0,
+  "engine": {
+    "buildVersion": null,
+    "fabVersion": null,
+    "embeddedPython": null,
+    "toolsetRegistered": true,
+    "toolCount": 6
+  },
+  "listing": {
+    "listingId": "11d20d01-b764-4936-8163-cb20d05c369e",
+    "assetFormat": "unreal-engine",
+    "engineVersion": "UE_5.8",
+    "distributionMethod": "asset_pack"
+  },
+  "steps": {
+    "librarySearch": {
+      "ran": true,
+      "ok": true,
+      "state": "ok",
+      "signedIn": true,
+      "error": null,
+      "resultCount": 5,
+      "hasNextCursor": true,
+      "listingTypes": [
+        "3d-model",
+        "tutorials-examples"
+      ],
+      "editorSeconds": 3
+    },
+    "install": {
+      "ran": true,
+      "detailsState": "ok",
+      "libraryState": "ok",
+      "installState": "install-started",
+      "installError": null,
+      "handedToEditor": true,
+      "editorStaysOpen": true,
+      "beforeFileCount": 22
+    },
+    "waitAndClose": {
+      "ran": true,
+      "polls": 26,
+      "state": "landed",
+      "landedCount": 401,
+      "settled": true,
+      "timedOut": false,
+      "editorClosed": true,
+      "closeMethod": "none"
+    },
+    "readbackAndLedger": {
+      "ran": true,
+      "exitCode": 0,
+      "state": "landed",
+      "factsRead": true,
+      "factsNotReadReason": null,
+      "landedCount": 401,
+      "classes": {
+        "AnimBlueprint": 20,
+        "BlendSpace1D": 10,
+        "AnimSequence": 195,
+        "CurveLinearColorAtlas": 5,
+        "CurveLinearColor": 5,
+        "MaterialFunction": 32,
+        "MaterialInstanceConstant": 64,
+        "Material": 62,
+        "SkeletalMeshLODSettings": 5,
+        "SkeletalMesh": 35,
+        "ControlRigBlueprint": 15,
+        "IKRigDefinition": 5,
+        "PhysicsAsset": 20,
+        "PoseAsset": 140,
+        "IKRetargeter": 5,
+        "Texture2D": 229,
+        "StaticMesh": 42,
+        "Blueprint": 4,
+        "InputAction": 6,
+        "InputMappingContext": 2,
+        "World": 4,
+        "MapBuildDataRegistry": 4,
+        "SubsurfaceProfile": 2,
+        "Skeleton": 1,
+        "StaticMeshActor": 32,
+        "SkeletalMeshActor": 14,
+        "PostProcessVolume": 1,
+        "VolumetricCloud": 1,
+        "WorldDataLayers": 1,
+        "TextRenderActor": 3,
+        "ExponentialHeightFog": 1,
+        "SkyLight": 1,
+        "PlayerStart": 1,
+        "WorldPartitionMiniMap": 1,
+        "SkyAtmosphere": 1,
+        "DirectionalLight": 1,
+        "ActorFolder": 6
+      },
+      "meshCount": 38,
+      "materialCount": 126,
+      "ledgerAction": "created"
+    },
+    "audit": {
+      "ran": true,
+      "exitCode": 0,
+      "visibility": "private",
+      "gitState": "not-a-checkout",
+      "summary": {
+        "error": 0,
+        "warning": 1,
+        "info": 1
+      },
+      "findingCodes": [
+        "warning:FAB_NOAI",
+        "info:NOT_A_CHECKOUT"
+      ]
+    }
+  },
+  "cleanup": null
+}

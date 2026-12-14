@@ -488,7 +488,7 @@ test('CLI: a checkout path with a space or comma is refused before any editor, w
   for (const name of ['with space', 'with,comma']) {
     const dir = join(p.root, name);
     mkdirSync(dir);
-    for (const f of ['fab_readback.mjs', 'fab_readback.py', 'fab-readback-checks.mjs', 'fab-driver-plan.mjs', 'fab-driver-checks.mjs', 'fab-driver-cli-checks.mjs', 'fab-ledger.mjs', 'receipt-sanitize.mjs']) {
+    for (const f of ['fab_readback.mjs', 'fab_readback.py', 'fab-readback-checks.mjs', 'fab-driver-plan.mjs', 'fab-driver-checks.mjs', 'fab-driver-cli-checks.mjs', 'fab-mcp-client.mjs', 'fab-ledger.mjs', 'receipt-sanitize.mjs']) {
       copyFileSync(join(import.meta.dirname, f), join(dir, f));
     }
     // The engine folder exists but has no editor: the script-path refusal must come first, so nothing could be spawned.

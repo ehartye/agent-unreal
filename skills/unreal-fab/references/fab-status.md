@@ -16,9 +16,15 @@ This page separates what was run natively in this repository on Unreal Engine 5.
 - [tested] Compliance audit across all finding classes (public-repo restricted/undecided, unledgered, NoAI, CC BY attribution, copyleft, git-tracked vs index vs untracked vs submodules, unknown visibility): `examples/unreal/fab_toolset/fab-audit.test.mjs`.
 - [tested] Receipt sanitization (path placeholders, ASCII, machine-term checks): `examples/unreal/fab_toolset/receipt-sanitize.test.mjs`.
 
-## Not yet tested natively (documented or pending owner run)
+## Tested natively (signed-in AC3 over Epic MCP server)
 
-- [general] **Owner-run signed-in end-to-end flow (AC3):** `SearchFabMyLibrary`, `GetFabListingDetails`, `InstallFabListing` against live Fab, the keep-open install editor lifecycle, real Fab install read-back, real ledger entry and audit on that project have NOT been run natively. All signed-in tool descriptions in this skill stay `[documented]` (source-backed) until an owner-run AC3 receipt is recorded.
-- [general] **Epic MCP server route (`ModelContextProtocol`):** `decodeResult` accepts MCP payloads, but native probes ran via the editor Python `ToolsetRegistry.execute_tool` route only.
+- [tested] **Epic MCP server route and Session 1 `FabSignIn`:** Loopback Streamable HTTP (`http://127.0.0.1:8000/mcp`) with `list_toolsets`, `describe_toolset` and `call_tool` against an interactive Session 1 editor signed in via `FabSignIn` (`browser-opened` OAuth).
+- [tested] **Signed-in AC3 `glb` install, read-back, ledger and audit (`fab-ac3-receipt.json`, 2026-12-14):** `SearchFabMyLibrary`, `GetFabListingDetails`, `InstallFabListing` (`glb`, `handed-to-editor`), MCP `AssetTools.save_assets` flush of 11 `/Game/Fab` assets (`GenericAssetImporter.cpp:144` `bSave = false`), editor `fab_readback` (`factsRead: true`, 2 meshes, 6 materials), `FabLedger.json` update and `fab_audit` (exit `0`, 0 errors/warnings).
+- [tested] **Signed-in AC3 UE 5.8 `asset_pack` install (`fab-ac3-asset-pack-receipt.json`, 2026-12-14):** `InstallFabListing` (`unreal-engine`, `UE_5.8`, `asset_pack`) landed 401 assets outside `/Game/Fab`, read back (`factsRead: true`, 38 meshes, 126 materials), created `FabLedger.json`, and `fab_audit` exited `0` with `warning:FAB_NOAI` on the NoAI-tagged listing.
+
+## Not yet tested natively (documented or unexercised branches)
+
+- [general] **Unexercised `InstallFabListing` error branches:** `choose-file`, `not-owned`, `eula-not-accepted` and `already-in-progress` remain `[documented]` (source-backed) and unit-tested (`fab-driver.test.mjs`, `fab-ac3.test.mjs`), not triggered natively.
+- [general] **Python-route keep-open install lifecycle:** Native signed-in AC3 ran over the Epic MCP server route (`--mcp`); the headless Python-route keep-open install editor close path is unit-tested only.
 - [general] **UEFN Fortnite 43.10 Fab Toolset:** Documented from Epic's release notes only (`[documented]`); no UEFN toolset call has been run in this repository.
-- [general] **Other platforms and engine builds:** Linux, Mac, source-built UE 5.8 engines, Fab 0.0.22, and real `gh repo view` visibility calls have not been run here.
+- [general] **Other platforms and engine builds:** Linux, Mac, source-built UE 5.8 engines, Fab 0.0.22, `code_plugin` installs and real `gh repo view` visibility calls have not been run here.

@@ -2,6 +2,7 @@
 // command-line parsing, the dry-run output, the project-plugin precondition, the lifecycle decision for install plans, the
 // per-call records, the exit code and the sanitised receipt. No Unreal, no file system, no network.
 import { TOOL_NAMES, isSuccess, makeRecord, planCalls, resolveTool, summarizeSearchPage } from './fab-driver-checks.mjs';
+import { validateMcpUrl } from './fab-mcp-client.mjs';
 import { ascii, presence, sanitize, scrub } from './receipt-sanitize.mjs';
 
 export const RUN_SCHEMA = 'agent-unreal-fab-driver-run@1';
@@ -13,16 +14,17 @@ export const EXIT = Object.freeze({ ok: 0, notAllOk: 1, refused: 2 });
 
 /** The plugins the caller's project must enable itself: both are off by default and the driver cannot run without them. */
 export const REQUIRED_PROJECT_PLUGINS = Object.freeze(['PythonScriptPlugin', 'ToolsetRegistry']);
+export const REQUIRED_MCP_PLUGINS = Object.freeze(['ModelContextProtocol', 'ToolsetRegistry']);
 
 export const USAGE = [
   'usage: node fab_driver.mjs --call <Tool> [--args <json object>] [--call <Tool> [--args <json>] ...]',
-  '         [--execute --engine <UE root> --project <path/to/Project.uproject>] [--report <file>] [--timeout <seconds>]',
-  '         [--call-timeout <seconds>] [--logs <dir>]',
+  '         [--execute (--engine <UE root> --project <path/to/Project.uproject> | --mcp <http://127.0.0.1:port/mcp> [--project <uproject>] [--engine <UE root>])]',
+  '         [--report <file>] [--timeout <seconds>] [--call-timeout <seconds>] [--logs <dir>]',
   `  Tools: ${TOOL_NAMES.join(', ')} (or their snake_case aliases).`,
   '  Without --execute: a dry run. Prints the validated plan as JSON and launches nothing.',
 ].join('\n');
 
-const VALUE_FLAGS = new Set(['--engine', '--project', '--call', '--args', '--report', '--timeout', '--call-timeout', '--logs']);
+const VALUE_FLAGS = new Set(['--engine', '--project', '--mcp', '--call', '--args', '--report', '--timeout', '--call-timeout', '--logs']);
 const SWITCHES = new Set(['--execute']);
 
 /**
@@ -33,7 +35,7 @@ const SWITCHES = new Set(['--execute']);
  */
 export function parseCliArgs(argv) {
   const errors = [];
-  const options = { engine: null, project: null, execute: false, report: null, timeout: 600, callTimeout: 60, logs: null };
+  const options = { engine: null, project: null, mcp: null, execute: false, report: null, timeout: 600, callTimeout: 60, logs: null };
   const requests = [];
   const list = Array.isArray(argv) ? argv : [];
   let lastWasCall = false;
@@ -61,8 +63,17 @@ export function parseCliArgs(argv) {
     options[flag.slice(2)] = value;
   }
   if (!requests.length) errors.push('at least one --call is required');
-  if (options.execute && !options.engine) errors.push('--execute needs --engine <UE root>');
-  if (options.execute && !options.project) errors.push('--execute needs --project <path/to/Project.uproject>');
+  if (options.mcp !== null) {
+    const checked = validateMcpUrl(options.mcp);
+    if (!checked.ok) errors.push(checked.error);
+  }
+  if (options.execute && !options.mcp) {
+    if (!options.engine) errors.push('--execute needs --engine <UE root>');
+    if (!options.project) errors.push('--execute needs --project <path/to/Project.uproject>');
+  }
+  if (options.execute && options.mcp && requests.some((r) => resolveTool(r?.tool)?.name === 'InstallFabListing') && !options.project) {
+    errors.push('--execute --mcp with InstallFabListing needs --project <path/to/Project.uproject> for the read-back before snapshot');
+  }
   return { ok: errors.length === 0, errors, options, requests };
 }
 
@@ -136,7 +147,7 @@ export function disablesEnginePluginsByDefault(project) {
  * Plugin names and field names compare ignoring case, as the engine does; a plugin listed twice is refused as ambiguous.
  * { ok, errors, plugins: { name: enabled } }.
  */
-export function checkProject(uprojectText) {
+export function checkProject(uprojectText, { route = 'python' } = {}) {
   let project;
   try { project = JSON.parse(String(uprojectText ?? '').replace(/^\uFEFF/, '')); } catch { return { ok: false, errors: ['the .uproject is not JSON'], plugins: {} }; }
   if (project === null || typeof project !== 'object' || Array.isArray(project)) return { ok: false, errors: ['the .uproject is not a JSON object'], plugins: {} };
@@ -148,8 +159,9 @@ export function checkProject(uprojectText) {
     if (hits.length > 1) errors.push(`the project lists ${name} ${hits.length} times; which entry applies is ambiguous, so keep one`);
     return hits;
   };
+  const required = route === 'mcp' ? REQUIRED_MCP_PLUGINS : REQUIRED_PROJECT_PLUGINS;
   const plugins = {};
-  for (const name of REQUIRED_PROJECT_PLUGINS) {
+  for (const name of required) {
     const hits = find(name);
     const state = hits.length === 1 ? pluginEntryEnabled(hits[0]) : { enabled: false, why: null };
     plugins[name] = state.enabled;
@@ -165,32 +177,41 @@ export function checkProject(uprojectText) {
   return { ok: errors.length === 0, errors, plugins };
 }
 
-/**
- * Whether the editor may stay open after the plan: only a plan with an InstallFabListing call, because that call hands a download
- * to the editor and a quit would abort it. The runner starts such an editor detached; whether it really stays open is the
- * adapter's call (report.editorStaysOpen), made only once the install was handed off (fab_driver.py).
- */
-export function keepsEditorOpen(plan) {
+/** Whether the plan contains an InstallFabListing call (the only plans that need a read-back before snapshot). */
+export function hasInstallCall(plan) {
   return Array.isArray(plan?.calls) && plan.calls.some((c) => resolveTool(c?.tool)?.name === 'InstallFabListing');
 }
 
 /**
- * Whether the runner should leave the editor running: the plan may install (keepsEditorOpen) and the adapter's report says it kept
- * the editor open. A refused, failed or never-issued install makes the adapter quit, and then the runner waits for the exit.
+ * Whether the editor may stay open after the plan: a plan with an InstallFabListing call (hands a download to the editor)
+ * or a FabSignIn call (opens browser OAuth while EOS listens on localhost for the callback). The runner starts such an editor
+ * detached; whether it really stays open is the adapter's call (report.editorStaysOpen), made only once the install was handed
+ * off or browser sign-in was opened (fab_driver.py).
+ */
+export function keepsEditorOpen(plan) {
+  return Array.isArray(plan?.calls) && plan.calls.some((c) => {
+    const name = resolveTool(c?.tool)?.name;
+    return name === 'InstallFabListing' || name === 'FabSignIn';
+  });
+}
+
+/**
+ * Whether the runner should leave the editor running: the plan may stay open (keepsEditorOpen) and the adapter's report says it kept
+ * the editor open. A refused, failed or never-issued call makes the adapter quit, and then the runner waits for the exit.
  */
 export function expectsEditorOpen(plan, report) {
   return keepsEditorOpen(plan) && report?.editorStaysOpen === true;
 }
 
 /**
- * The read-back's before snapshot for an executed run: { readback: { before: snapshot() } } when the plan installs (keepsEditorOpen),
- * else {} (a read-only plan installs nothing, so it carries no snapshot and `snapshot` is not called). fab_driver.mjs calls this after
- * every pre-launch refusal and before it starts the editor, so the snapshot cannot hold anything the install wrote; spread the result
- * into the run output. `snapshot` is fab-readback-checks.mjs snapshotProject bound to the project and engine: it holds no absolute
- * path. fab_readback.mjs reads `readback.before` from the run file when no --before is given.
+ * The read-back's before snapshot for an executed run: { readback: { before: snapshot() } } ONLY when the plan installs
+ * (hasInstallCall), else {} (read-only and FabSignIn plans install nothing, so they carry no snapshot and `snapshot` is not called).
+ * fab_driver.mjs calls this after every pre-launch refusal and before it starts the editor, so the snapshot cannot hold anything the
+ * install wrote; spread the result into the run output. `snapshot` is fab-readback-checks.mjs snapshotProject bound to the project
+ * and engine: it holds no absolute path. fab_readback.mjs reads `readback.before` from the run file when no --before is given.
  */
 export function readbackBefore(plan, snapshot) {
-  return keepsEditorOpen(plan) ? { readback: { before: snapshot() } } : {};
+  return hasInstallCall(plan) ? { readback: { before: snapshot() } } : {};
 }
 
 /**

@@ -40,11 +40,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import nodePath, { dirname, join, resolve } from 'node:path';
+import { isSuccess } from './fab-driver-checks.mjs';
 import { buildStampedPlan, editorEnv, launchArgs } from './fab-driver-plan.mjs';
 import {
-  EXIT, RUN_SCHEMA, USAGE, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, keepsEditorOpen, outputPathFormProblem, outputPathProblem, parseCliArgs,
+  EXIT, RUN_SCHEMA, USAGE, canonicalPath, checkProject, dryRunOutput, expectsEditorOpen, hasInstallCall, keepsEditorOpen, outputPathFormProblem, outputPathProblem, parseCliArgs,
   readbackBefore, runExitCode, runRecords,
 } from './fab-driver-cli-checks.mjs';
+import { executeMcpPlan, validateMcpUrl } from './fab-mcp-client.mjs';
 import { snapshotProject } from './fab-readback-checks.mjs';
 
 const say = (line) => process.stderr.write(`${line}\n`);
@@ -102,6 +104,42 @@ const built = buildStampedPlan(requests);
 if (!built.ok) refuse(built.refused.map((r) => `request ${r.index}: ${r.errors.join('; ')}`), { requests: built.refused });
 const { plan } = built;
 
+// 1b. MCP loopback route (--mcp http://127.0.0.1:<port>/mcp): never spawns or kills an editor.
+if (options.mcp) {
+  const checkedUrl = validateMcpUrl(options.mcp);
+  if (!checkedUrl.ok) refuse(checkedUrl.error);
+  const uproject = options.project ? resolve(options.project) : null;
+  let precondition = null;
+  if (uproject) {
+    if (!existsSync(uproject)) refuse(`no .uproject at ${uproject}`);
+    precondition = checkProject(readText(uproject), { route: 'mcp' });
+    if (!precondition.ok) refuse(precondition.errors, { precondition });
+  }
+  const engineDir = options.engine ? resolve(options.engine) : null;
+  const readback = readbackBefore(plan, () => snapshotProject({ projectDir: dirname(uproject), engineDir }));
+  if (readback.readback) say(`  before snapshot: ${Object.keys(readback.readback.before.files).length} file(s), for fab_readback.mjs`);
+  say(`fab driver (mcp): ${plan.calls.map((c) => `${c.tool} ${c.input}`).join('; ')}`);
+  const started = Date.now();
+  const mcpResult = await executeMcpPlan({
+    mcpUrl: checkedUrl.url, plan,
+    timeoutMs: options.timeout * 1000, callTimeoutMs: options.callTimeout * 1000,
+  });
+  const seconds = Math.round((Date.now() - started) / 1000);
+  const allOk = mcpResult.ok && mcpResult.records.length > 0 && mcpResult.records.every((r) => isSuccess(r?.state));
+  const exitCode = allOk ? EXIT.ok : EXIT.notAllOk;
+  const out = {
+    schema: RUN_SCHEMA, mode: 'execute', launched: false, route: 'mcp',
+    project: uproject, engineInfo: null, precondition,
+    planDigest: plan.validation.digest,
+    editor: { launched: false, route: 'mcp', exit: null, seconds, timedOut: false, staysOpen: hasInstallCall(plan), pid: null, spawnError: null },
+    logs: null, adapter: mcpResult.adapter, records: mcpResult.records, ...readback, exitCode,
+  };
+  emit(out, reportPath);
+  for (const r of mcpResult.records) say(`  ${r.tool}: ${r.state}${r.error ? ` (${r.error})` : ''}`);
+  if (mcpResult.error) say(`  mcp error: ${mcpResult.error}`);
+  process.exit(exitCode);
+}
+
 // 2. The caller's project, read only.
 const uproject = resolve(options.project);
 if (!existsSync(uproject)) refuse(`no .uproject at ${uproject}`);
@@ -144,7 +182,7 @@ writeFileSync(planPath, JSON.stringify(plan, null, 2));
 const staysOpen = keepsEditorOpen(plan);
 const launch = launchArgs({ uproject, script, log: logPath });
 say(`fab driver: ${plan.calls.map((c) => `${c.tool} ${c.input}`).join('; ')}`);
-say(`  editor on ${uproject}; plan, raw report and editor log in ${logs}${staysOpen ? '; the plan installs, so the editor stays open if the install is handed off' : ''}`);
+say(`  editor on ${uproject}; plan, raw report and editor log in ${logs}${staysOpen ? '; the plan may stay open if an install or browser sign-in starts' : ''}`);
 
 const started = Date.now();
 let exit = null;
@@ -205,7 +243,7 @@ emit(out, reportPath);
 for (const r of records) say(`  ${r.tool}: ${r.state}${r.error ? ` (${r.error})` : ''}`);
 if (!report) say(`  no adapter report at ${rawPath}`);
 else if (report.refused) say(`  the adapter refused the plan: ${report.refused}`);
-if (out.editor.staysOpen) say('  the editor stays open: InstallFabListing handed a download to it; close it after reading back what landed');
+if (out.editor.staysOpen) say('  the editor stays open: InstallFabListing download or FabSignIn browser OAuth is in progress; close it once finished');
 else if (timedOut) say('  the run timed out: records without a result are incomplete');
 if (!keepLogs) rmSync(logs, { recursive: true, force: true });
 process.exit(exitCode);

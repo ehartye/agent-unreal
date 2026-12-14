@@ -3,6 +3,7 @@
 // and sanitized ASCII receipt construction. No Unreal, no file system, no network.
 import { isSuccess, validateCall } from './fab-driver-checks.mjs';
 import { outputPathFormProblem, outputPathProblem } from './fab-driver-cli-checks.mjs';
+import { validateMcpUrl } from './fab-mcp-client.mjs';
 import { scrub } from './receipt-sanitize.mjs';
 
 export const AC3_RECEIPT_SCHEMA = 'agent-unreal-fab-ac3@1';
@@ -15,21 +16,25 @@ export const USAGE = [
   '         [--listing-id <id> --asset-format <fmt> [--engine-version <v>] [--distribution-method <m>]',
   '          [--title <t>] [--file-id <id>]] [--library-keywords <q>] [--library-count <1-24>]',
   '         [--visibility public|private|detect] [--ledger <path>] [--credits <path>]',
-  '         [--receipt <file>] [--poll-seconds <s>] [--poll-interval <s>] [--settle-seconds <s>]',
-  '         [--timeout <s>] [--call-timeout <s>] [--date YYYY-MM-DD] [--rehearsal]',
+  '         [--receipt <file>] [--mcp <http://127.0.0.1:port/mcp>] [--poll-seconds <s>] [--poll-interval <s>] [--settle-seconds <s>]',
+  '         [--sign-in [--sign-in-timeout <s>]] [--timeout <s>] [--call-timeout <s>] [--date YYYY-MM-DD] [--rehearsal]',
 ].join('\n');
 
 const VALUE_FLAGS = new Set([
-  '--engine', '--project', '--out', '--receipt',
+  '--engine', '--project', '--out', '--receipt', '--mcp',
   '--listing-id', '--asset-format', '--engine-version', '--distribution-method', '--title', '--file-id',
   '--library-keywords', '--library-count',
   '--visibility', '--ledger', '--credits',
-  '--poll-seconds', '--poll-interval', '--settle-seconds',
+  '--poll-seconds', '--poll-interval', '--settle-seconds', '--sign-in-timeout',
   '--timeout', '--call-timeout', '--date',
 ]);
-const SWITCHES = new Set(['--rehearsal']);
+const SWITCHES = new Set(['--rehearsal', '--sign-in']);
 const VISIBILITIES = new Set(['public', 'private', 'detect']);
-const POSITIVE_NUMBERS = new Set(['--poll-seconds', '--poll-interval', '--timeout', '--call-timeout']);
+const POSITIVE_NUMBERS = new Set(['--poll-seconds', '--poll-interval', '--sign-in-timeout', '--timeout', '--call-timeout']);
+
+/** Log line emitted by FabAuthentication.cpp:452 once EOS AccountPortal OAuth completes. */
+export const SIGN_IN_LOG_MARKER = 'User logged in';
+export const hasSignInCompleted = (logText) => typeof logText === 'string' && logText.includes(SIGN_IN_LOG_MARKER);
 
 const toCamel = (flag) => flag.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
@@ -41,11 +46,12 @@ export function parseAc3Args(argv) {
   const errors = [];
   const seen = new Set();
   const options = {
-    engine: null, project: null, out: null, receipt: null,
+    engine: null, project: null, out: null, receipt: null, mcp: null,
     listingId: null, assetFormat: null, engineVersion: null, distributionMethod: null, title: null, fileId: null,
     libraryKeywords: null, libraryCount: 5,
     visibility: 'detect', ledger: null, credits: null,
     pollSeconds: 300, pollInterval: 5, settleSeconds: 10,
+    signIn: false, signInTimeout: 300,
     timeout: 600, callTimeout: 60, date: null, rehearsal: false,
   };
   const list = Array.isArray(argv) ? argv : [];
@@ -54,7 +60,8 @@ export function parseAc3Args(argv) {
     if (SWITCHES.has(flag)) {
       if (seen.has(flag)) { errors.push(`${flag} is given twice`); continue; }
       seen.add(flag);
-      options.rehearsal = true;
+      if (flag === '--rehearsal') options.rehearsal = true;
+      else if (flag === '--sign-in') options.signIn = true;
       continue;
     }
     if (!VALUE_FLAGS.has(flag)) {
@@ -101,6 +108,10 @@ export function parseAc3Args(argv) {
   if (!options.engine) errors.push('--engine is required');
   if (!options.project) errors.push('--project is required');
   if (!options.out) errors.push('--out is required');
+  if (options.mcp !== null) {
+    const checked = validateMcpUrl(options.mcp);
+    if (!checked.ok) errors.push(checked.error);
+  }
 
   if (!options.rehearsal) {
     if (!options.listingId) errors.push('--listing-id is required (unless --rehearsal)');
@@ -176,7 +187,7 @@ export function classifyStep1(driverRun) {
   const rec = records.find((r) => r?.tool === 'SearchFabMyLibrary') ?? null;
   if (!rec) {
     return {
-      ran: Boolean(driverRun?.launched), ok: false, state: 'no-record', signedIn: null,
+      ran: Boolean(driverRun?.launched || driverRun?.route === 'mcp'), ok: false, state: 'no-record', signedIn: null,
       error: driverRun?.adapter?.error ?? driverRun?.adapter?.refused ?? 'no SearchFabMyLibrary record in driver output',
       resultCount: null, hasNextCursor: null, listingTypes: [],
       editorSeconds: driverRun?.editor?.seconds ?? null,
@@ -213,7 +224,7 @@ export function classifyStep2(driverRun) {
   const handedToEditor = installState === 'install-started';
   const beforeFiles = driverRun?.readback?.before?.files;
   return {
-    ran: Boolean(driverRun?.launched),
+    ran: Boolean(driverRun?.launched || driverRun?.route === 'mcp'),
     detailsState: details?.state ?? 'no-record',
     libraryState: library?.state ?? 'no-record',
     installState,
@@ -274,10 +285,16 @@ export function sellerStringsFromRuns(driverRuns) {
     for (const rec of run?.records ?? []) {
       const r = rec?.result;
       if (!r || typeof r !== 'object') continue;
-      for (const k of ['title', 'seller', 'sellerName', 'description', 'fabUrl', 'profileUrl']) add(r[k]);
+      for (const k of ['title', 'seller', 'sellerName', 'description', 'fabUrl', 'profileUrl']) {
+        if (k === 'title' && typeof r.listingId === 'string' && r[k] === r.listingId) continue;
+        add(r[k]);
+      }
       for (const item of Array.isArray(r.results) ? r.results : []) {
         if (!item || typeof item !== 'object') continue;
-        for (const k of ['title', 'seller', 'sellerName', 'description', 'fabUrl', 'profileUrl']) add(item[k]);
+        for (const k of ['title', 'seller', 'sellerName', 'description', 'fabUrl', 'profileUrl']) {
+          if (k === 'title' && typeof item.listingId === 'string' && item[k] === item.listingId) continue;
+          add(item[k]);
+        }
       }
     }
   }
@@ -295,13 +312,14 @@ export function leakedSellerStrings(receiptText, driverRuns) {
  * Keeps only structural states, counts, and sanitized diagnostics — never seller text or machine paths.
  */
 export function buildAc3Receipt({
-  mode, date, engineInfo = null, listing = null,
-  step1 = null, step2 = null, step3 = null, step4 = null, step5 = null,
+  mode, route = 'python', date, engineInfo = null, listing = null,
+  signIn = null, step1 = null, step2 = null, step3 = null, step4 = null, step5 = null,
   cleanup = null, status, blockedReason = null, exitCode, replacements = [],
 }) {
   const raw = {
     schema: AC3_RECEIPT_SCHEMA,
     mode,
+    route,
     date,
     status,
     blockedReason,
@@ -320,6 +338,12 @@ export function buildAc3Receipt({
       distributionMethod: listing.distributionMethod ?? null,
     } : null,
     steps: {
+      ...(signIn ? {
+        signIn: {
+          ran: signIn.ran, state: signIn.state, loggedIn: signIn.loggedIn,
+          timedOut: signIn.timedOut, editorClosed: signIn.editorClosed, closeMethod: signIn.closeMethod,
+        },
+      } : {}),
       librarySearch: step1 ? {
         ran: step1.ran, ok: step1.ok, state: step1.state, signedIn: step1.signedIn,
         error: step1.error, resultCount: step1.resultCount, hasNextCursor: step1.hasNextCursor,
