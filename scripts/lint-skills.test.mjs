@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { lintSkill, discoverSkills, main, DEFAULTS, parseFrontmatter, frontmatterIssues, listingLength, libraryReport, fileSelected } from './lint-skills.mjs';
 
@@ -480,4 +480,102 @@ test('main --listing prints one line per skill and the shared trigger words, and
   assert.match(lines[0], /^listing: alpha  description 31 \+ when_to_use \d+ = \d+ of 1536 \(\d+ left\)$/);
   assert.equal(lines[2], 'listing: warning: alpha and beta share the trigger words cel, toon');
   assert.equal(lines.at(-1), 'listing: 2 skill(s), 1 pair(s) with shared trigger words');
+});
+
+// --- R1 routing & neighbour hand-offs on the real skills/ tree ---------------------------------------------------------
+
+const REAL_SKILLS = resolve(import.meta.dirname, '..', 'skills');
+const ROUTE_STOP = new Set('a an the and or of to in on for with from by as at is are be it its this that these those when use used using not no my your you we can may into what how check'.split(' '));
+const tokenizeRoute = (text) => new Set(
+  (text.toLowerCase().match(/[a-z][a-z0-9_+-]*/g) ?? [])
+    .filter((w) => w.length >= 3 && !ROUTE_STOP.has(w))
+    .map((w) => w.replace(/^licen[cs]e[sd]?$/, 'licenc').replace(/s$/, '')),
+);
+
+function loadRealSkillFrontmatter() {
+  return discoverSkills(REAL_SKILLS).map((dir) => {
+    const text = readFileSync(join(dir, 'SKILL.md'), 'utf8');
+    const fm = parseFrontmatter(text);
+    const description = fm?.data.description ?? '';
+    const whenToUse = fm?.data.when_to_use ?? '';
+    const [positiveDesc = '', negativeDesc = ''] = description.split(/\b(?:not for|do not use)\b/i);
+    return {
+      name: basename(dir),
+      dir,
+      text,
+      description,
+      whenToUse,
+      negativeDesc,
+      positiveTokens: tokenizeRoute(`${positiveDesc} ${whenToUse}`),
+    };
+  });
+}
+
+function routePrompt(skills, prompt) {
+  const promptTokens = tokenizeRoute(prompt);
+  return skills
+    .map((skill) => {
+      let score = 0;
+      for (const t of promptTokens) if (skill.positiveTokens.has(t)) score++;
+      return { name: skill.name, score };
+    })
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+
+test('R1 Fab routing: unreal-fab owns Fab/Megascans/Quixel/licence prompts; neighbours hand off and keep their own prompts', () => {
+  const fabDir = join(REAL_SKILLS, 'unreal-fab');
+  assert.equal(existsSync(join(fabDir, 'SKILL.md')), true, 'skills/unreal-fab/SKILL.md must exist');
+
+  // unreal-fab passes default strict lint with 0 errors and stays below the 1,400-char listing warning.
+  const fabErrors = lintSkill(fabDir).filter((f) => f.level !== 'warning');
+  assert.deepEqual(fabErrors, []);
+  const skills = loadRealSkillFrontmatter();
+  const byName = new Map(skills.map((s) => [s.name, s]));
+  const fab = byName.get('unreal-fab');
+  assert.ok(listingLength(fab.description, fab.whenToUse) < DEFAULTS.listingWarn, 'unreal-fab listing stays below 1,400 chars');
+
+  // Neighbours hand off Fab requests to unreal-fab in frontmatter ("Not for") and body, and stay below 1,400 chars.
+  const neighbours = ['unreal-import', 'uefn', 'unreal-metahuman'];
+  for (const name of neighbours) {
+    const s = byName.get(name);
+    assert.ok(s, `neighbour skill ${name} exists`);
+    assert.match(s.negativeDesc, /\bunreal-fab\b/, `${name} frontmatter Not-for clause must hand off to unreal-fab`);
+    assert.match(s.text, /`unreal-fab`/, `${name} SKILL.md body must reference unreal-fab`);
+    assert.ok(listingLength(s.description, s.whenToUse) < DEFAULTS.listingWarn, `${name} listing stays below 1,400 chars`);
+  }
+  assert.match(byName.get('uefn').text, /references\/uefn-fab\.md/, 'uefn SKILL.md must link references/uefn-fab.md');
+
+  // No >=2 exclusive trigger-word overlap between unreal-fab and its neighbours.
+  const { shared } = libraryReport(discoverSkills(REAL_SKILLS));
+  const fabNeighbourOverlap = shared.filter(
+    (pair) => pair.skills.includes('unreal-fab') && pair.skills.some((s) => neighbours.includes(s)),
+  );
+  assert.deepEqual(fabNeighbourOverlap, [], `unreal-fab should not share >=2 exclusive trigger words with neighbours: ${JSON.stringify(fabNeighbourOverlap)}`);
+
+  // Fab prompts route to unreal-fab, strictly ahead of every neighbour.
+  const fabPrompts = [
+    'find rock packs on Fab',
+    "what's in my Fab library",
+    'install this Fab asset into my project',
+    'Megascans quality tier and Quixel Bridge status',
+    'check Fab Standard License compliance for a public repository',
+  ];
+  for (const prompt of fabPrompts) {
+    const ranked = routePrompt(skills, prompt);
+    assert.equal(ranked[0].name, 'unreal-fab', `expected "${prompt}" to route to unreal-fab, got ${JSON.stringify(ranked.slice(0, 3))}`);
+    assert.ok(ranked[0].score > ranked[1].score, `expected "${prompt}" to strictly beat runner-up: ${JSON.stringify(ranked.slice(0, 3))}`);
+  }
+
+  // Neighbour prompts route to their owning neighbour and NOT to unreal-fab.
+  const neighbourPrompts = [
+    ['unreal-import', 'import an agent-sprites atlas and GLB model with a per-mesh Nanite and collision policy'],
+    ['uefn', 'wire a Fortnite island Button device to Verse references and fix mirrored UEFN FBX collision'],
+    ['unreal-metahuman', 'create a MetaHuman from a preset with MetaHumanCharacterEditorSubsystem and drive CTRL_expressions face curves'],
+  ];
+  for (const [expected, prompt] of neighbourPrompts) {
+    const ranked = routePrompt(skills, prompt);
+    assert.equal(ranked[0].name, expected, `expected "${prompt}" to route to ${expected}, got ${JSON.stringify(ranked.slice(0, 3))}`);
+    assert.notEqual(ranked[0].name, 'unreal-fab');
+    assert.ok(ranked[0].score > ranked[1].score, `expected "${prompt}" to strictly beat runner-up: ${JSON.stringify(ranked.slice(0, 3))}`);
+  }
 });

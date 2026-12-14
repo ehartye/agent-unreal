@@ -96,22 +96,25 @@ def look_up(path):
     return {"status": "unavailable", "reason": "no description for class %s" % type(asset).__name__, "class": type(asset).__name__}
 
 
-report = {}
-try:
-    requested = names_from(os.environ.get("PROBE_ASSETS"))
-    if not requested:
-        raise ValueError("PROBE_ASSETS is empty")
-    unreal.AssetRegistryHelpers.get_asset_registry().search_all_assets(True)
-    for path in requested:
-        try:
-            report[path] = look_up(path)
-        except Exception as exc:
-            report[path] = {"status": "unavailable", "reason": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
-except Exception:
-    unreal.log_error("[asset_probe] " + traceback.format_exc())
+# fab_readback.py loads this file under the module name below to reuse the describe_* functions; only then does nothing run.
+# Under any other name (the editor's own run of this file, as probe.mjs starts it) the probe runs as before.
+if __name__ != "agent_unreal_asset_probe":
+    report = {}
+    try:
+        requested = names_from(os.environ.get("PROBE_ASSETS"))
+        if not requested:
+            raise ValueError("PROBE_ASSETS is empty")
+        unreal.AssetRegistryHelpers.get_asset_registry().search_all_assets(True)
+        for path in requested:
+            try:
+                report[path] = look_up(path)
+            except Exception as exc:
+                report[path] = {"status": "unavailable", "reason": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
+    except Exception:
+        unreal.log_error("[asset_probe] " + traceback.format_exc())
 
-out = os.environ.get("PROBE_REPORT") or os.path.join(unreal.SystemLibrary.get_project_directory(), "Saved", "probe-asset.json")
-os.makedirs(os.path.dirname(out), exist_ok=True)
-with open(out, "w", encoding="utf-8") as fh:
-    json.dump(report, fh, indent=2, default=str)
-unreal.log("[asset_probe] %d assets, wrote %s" % (len(report), out))
+    out = os.environ.get("PROBE_REPORT") or os.path.join(unreal.SystemLibrary.get_project_directory(), "Saved", "probe-asset.json")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=2, default=str)
+    unreal.log("[asset_probe] %d assets, wrote %s" % (len(report), out))

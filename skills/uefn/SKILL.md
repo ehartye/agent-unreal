@@ -1,6 +1,6 @@
 ---
 name: uefn
-description: "Author and import into UEFN (Unreal Editor for Fortnite) from an agent: Epic's MCP tools and their gaps, native Python and Sequence authoring, WAV and FBX import, device controls on a Fortnite island, and editor capture. Not for importing into Unreal (use unreal-import) or other engines (use engine-asset-import from agent-engine)."
+description: "Author and import into UEFN (Unreal Editor for Fortnite) from an agent: Epic's MCP tools and their gaps, native Python and Sequence authoring, WAV and FBX import, device controls on a Fortnite island, and editor capture. Not for importing into Unreal (use unreal-import), Fab marketplace workflows in Unreal or Fab licence audits (use unreal-fab), or other engines (use engine-asset-import from agent-engine)."
 when_to_use: "Use when working in UEFN or on a Fortnite island: missing MCP tools, native Python or Sequencer authoring, resetting an Animated Mesh device to its first frame, importing rendered WAVs, an imported building that is mirrored, has reversed lettering or no collision, material pin failures or sky collision after property edits, collision that follows an animated prop's bones, device buttons and switches driven from Python or wired to Verse references, editor screenshots that stall, or edited native Python helpers that still produce old values in a running editor."
 ---
 
@@ -8,7 +8,8 @@ when_to_use: "Use when working in UEFN or on a Fortnite island: missing MCP tool
 
 Partly observed on earlier builds; nothing is verified on the pinned UEFN build yet. Say which statements were run and which were read in documentation.
 Other engines' imports are in `engine-asset-import` (agent-engine); the FBX frame-rate
-fix and Epic's MCP server are in FBX clips and MCP (`unreal-import` skill).
+fix and Epic's MCP server are in FBX clips and MCP (`unreal-import` skill); Fab workflows
+in Unreal Engine and Fab licence audits are in `unreal-fab`.
 
 | You are about to | Read |
 |---|---|
@@ -27,6 +28,7 @@ fix and Epic's MCP server are in FBX clips and MCP (`unreal-import` skill).
 | Check fitted cover: semantic collision, variant state, hidden comparison blockers, misplaced proxies after animation edits | [Cover verification](references/uefn-native-cover-verification.md) |
 | Fix mirrored native FBX architecture, reversed glyphs or missing UCX and deck collision | [UEFN FBX coordinates and collision](references/uefn-native-fbx.md) |
 | Match circular decks, check editor physics after an FBX import or decide on a reimport | [FBX decks and verification](references/uefn-native-fbx-verification.md) |
+| Add Fab assets in UEFN: referenced ("UEFN") vs "UEFN Source" formats, 256 MB deploy budget, Fortnite 43.10 Fab Toolset and island attribution | [Fab in UEFN](references/uefn-fab.md) |
 
 ## What was observed
 

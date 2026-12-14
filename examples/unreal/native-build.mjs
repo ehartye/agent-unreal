@@ -64,9 +64,15 @@ export function discoverToolchain(options = {}) {
   return result;
 }
 
+/** A descriptor plugin entry: a name enables the plugin; { name, enabled: false } disables it explicitly (an enabled-by-default engine plugin stays off). */
+export function pluginEntry(p) {
+  return typeof p === 'string' ? { Name: p, Enabled: true } : { Name: p.name, Enabled: p.enabled !== false };
+}
+
 /**
  * Writes <root>/<name>.uproject, Source/<name>.Target.cs, Source/<name>Editor.Target.cs and copies each module folder from
- * `modules` ({ name, type, sourceDir }) into Source/. The Editor target lists every module in ExtraModuleNames.
+ * `modules` ({ name, type, sourceDir }) into Source/. The Editor target lists every module in ExtraModuleNames. `plugins` entries are
+ * names (enabled) or { name, enabled } objects (see pluginEntry).
  */
 export function writeCodeProject({ root, name, engineAssociation = '5.8', plugins = [], modules }) {
   const source = join(root, 'Source');
@@ -74,7 +80,7 @@ export function writeCodeProject({ root, name, engineAssociation = '5.8', plugin
   writeFileSync(join(root, `${name}.uproject`), JSON.stringify({
     FileVersion: 3, EngineAssociation: engineAssociation, Category: '', Description: '',
     Modules: modules.map((m) => ({ Name: m.name, Type: m.type, LoadingPhase: 'Default' })),
-    Plugins: plugins.map((p) => ({ Name: p, Enabled: true })),
+    Plugins: plugins.map(pluginEntry),
   }, null, 2));
   const extra = modules.map((m) => `"${m.name}"`).join(', ');
   const target = (suffix, type) => `using UnrealBuildTool;

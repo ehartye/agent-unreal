@@ -1,0 +1,479 @@
+{
+  "schema": "agent-unreal-fab-build-matrix@1",
+  "date": "2026-12-13",
+  "engine": {
+    "pinned": "5.8.4 (CL 58902052)",
+    "buildVersion": "5.8.3 (CL 58210709, CompatibleChangelist 55116800)",
+    "editorExeProductVersion": "++UE5+Release-5.8-CL-58902052",
+    "distribution": "installed Launcher binary engine"
+  },
+  "fab": {
+    "version": "0.0.23",
+    "enabledByDefault": true,
+    "modules": [
+      "Fab (Editor, PostDefault)"
+    ],
+    "declaresToolsetRegistry": false,
+    "buildCsPrivateDependencyOnToolsetRegistry": true,
+    "buildCsWin64DelayLoad": true,
+    "prebuilt": true
+  },
+  "toolsetRegistry": {
+    "enabledByDefault": false,
+    "editorOnly": true,
+    "noRedist": true,
+    "prebuilt": true
+  },
+  "toolchain": {
+    "compiler": "14.44.35223",
+    "windowsSdk": "10.0.26100.0",
+    "ubtToolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+    "note": "toolset folder 14.44.35207, cl.exe ProductVersion 14.44.35223.0"
+  },
+  "project": {
+    "name": "FabMatrix",
+    "module": "FabMatrixProbe (Runtime, one .cpp)",
+    "location": "<tmp>\\fab-build-matrix-<config>-<random>",
+    "buildEntry": "<engine>\\Engine\\Build\\BatchFiles\\Build.bat"
+  },
+  "builds": [
+    {
+      "config": "a",
+      "label": "control: Fab disabled",
+      "target": "Editor",
+      "ubtTarget": "FabMatrixEditor",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": false
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 33,
+      "ubtSeconds": 32.35,
+      "result": "Succeeded",
+      "compileLine": "[3/7] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 578,
+        "Fab": false,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": false,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 244,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/7] Compile Resource [x64] Default.rc2",
+        "[2/7] Compile [x64] SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[3/7] Compile [x64] FabMatrixProbe.cpp",
+        "[4/7] Compile [x64] PerModuleInline.gen.cpp",
+        "[5/7] Link [x64] UnrealEditor-FabMatrixProbe.lib",
+        "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+        "[7/7] WriteMetadata FabMatrixEditor.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "a",
+      "label": "control: Fab disabled",
+      "target": "Game",
+      "ubtTarget": "FabMatrix",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": false
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 34,
+      "ubtSeconds": 33.92,
+      "result": "Succeeded",
+      "compileLine": "[9/11] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[10/11] Link [x64] FabMatrix.exe",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 255,
+        "Fab": false,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": false,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 232,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/11] Copy tbb12.dll",
+        "[2/11] Copy FabMatrix-Default.rc2",
+        "[3/11] Copy d3d12SDKLayers.dll",
+        "[4/11] Copy D3D12Core.dll",
+        "[5/11] Copy tbbmalloc.dll",
+        "[6/11] Copy DirectML.dll",
+        "[7/11] Compile Resource [x64] FabMatrix-Default.rc2",
+        "[8/11] Compile [x64] SharedPCH.Engine.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[9/11] Compile [x64] FabMatrixProbe.cpp",
+        "[10/11] Link [x64] FabMatrix.exe",
+        "[11/11] WriteMetadata FabMatrix.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "b",
+      "label": "Fab enabled, ToolsetRegistry enabled",
+      "target": "Editor",
+      "ubtTarget": "FabMatrixEditor",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": true
+        },
+        {
+          "Name": "ToolsetRegistry",
+          "Enabled": true
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 32,
+      "ubtSeconds": 31.89,
+      "result": "Succeeded",
+      "compileLine": "[3/7] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 580,
+        "Fab": true,
+        "ToolsetRegistry": true
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": true,
+        "buildPluginCount": 246,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/7] Compile Resource [x64] Default.rc2",
+        "[2/7] Compile [x64] SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[3/7] Compile [x64] FabMatrixProbe.cpp",
+        "[4/7] Compile [x64] PerModuleInline.gen.cpp",
+        "[5/7] Link [x64] UnrealEditor-FabMatrixProbe.lib",
+        "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+        "[7/7] WriteMetadata FabMatrixEditor.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "b",
+      "label": "Fab enabled, ToolsetRegistry enabled",
+      "target": "Game",
+      "ubtTarget": "FabMatrix",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": true
+        },
+        {
+          "Name": "ToolsetRegistry",
+          "Enabled": true
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 32,
+      "ubtSeconds": 31.69,
+      "result": "Succeeded",
+      "compileLine": "[9/11] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[10/11] Link [x64] FabMatrix.exe",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 255,
+        "Fab": false,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": true,
+        "buildPluginCount": 234,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/11] Copy d3d12SDKLayers.dll",
+        "[2/11] Copy D3D12Core.dll",
+        "[3/11] Copy tbb12.dll",
+        "[4/11] Copy FabMatrix-Default.rc2",
+        "[5/11] Copy tbbmalloc.dll",
+        "[6/11] Copy DirectML.dll",
+        "[7/11] Compile Resource [x64] FabMatrix-Default.rc2",
+        "[8/11] Compile [x64] SharedPCH.Engine.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[9/11] Compile [x64] FabMatrixProbe.cpp",
+        "[10/11] Link [x64] FabMatrix.exe",
+        "[11/11] WriteMetadata FabMatrix.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "c",
+      "label": "Fab enabled, ToolsetRegistry disabled",
+      "target": "Editor",
+      "ubtTarget": "FabMatrixEditor",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": true
+        },
+        {
+          "Name": "ToolsetRegistry",
+          "Enabled": false
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 32,
+      "ubtSeconds": 32.05,
+      "result": "Succeeded",
+      "compileLine": "[4/7] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 579,
+        "Fab": true,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 245,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/7] Compile Resource [x64] Default.rc2",
+        "[2/7] Compile [x64] SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[3/7] Compile [x64] PerModuleInline.gen.cpp",
+        "[4/7] Compile [x64] FabMatrixProbe.cpp",
+        "[5/7] Link [x64] UnrealEditor-FabMatrixProbe.lib",
+        "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+        "[7/7] WriteMetadata FabMatrixEditor.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "c",
+      "label": "Fab enabled, ToolsetRegistry disabled",
+      "target": "Game",
+      "ubtTarget": "FabMatrix",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [
+        {
+          "Name": "Fab",
+          "Enabled": true
+        },
+        {
+          "Name": "ToolsetRegistry",
+          "Enabled": false
+        }
+      ],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 34,
+      "ubtSeconds": 33.76,
+      "result": "Succeeded",
+      "compileLine": "[9/11] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[10/11] Link [x64] FabMatrix.exe",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 255,
+        "Fab": false,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 233,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/11] Copy d3d12SDKLayers.dll",
+        "[2/11] Copy D3D12Core.dll",
+        "[3/11] Copy FabMatrix-Default.rc2",
+        "[4/11] Copy tbb12.dll",
+        "[5/11] Copy tbbmalloc.dll",
+        "[6/11] Copy DirectML.dll",
+        "[7/11] Compile Resource [x64] FabMatrix-Default.rc2",
+        "[8/11] Compile [x64] SharedPCH.Engine.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[9/11] Compile [x64] FabMatrixProbe.cpp",
+        "[10/11] Link [x64] FabMatrix.exe",
+        "[11/11] WriteMetadata FabMatrix.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "d",
+      "label": "defaults: no plugin entries (Fab on by default, ToolsetRegistry off by default)",
+      "target": "Editor",
+      "ubtTarget": "FabMatrixEditor",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 33,
+      "ubtSeconds": 32.38,
+      "result": "Succeeded",
+      "compileLine": "[3/7] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 579,
+        "Fab": true,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 245,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/7] Compile Resource [x64] Default.rc2",
+        "[2/7] Compile [x64] SharedPCH.UnrealEd.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[3/7] Compile [x64] FabMatrixProbe.cpp",
+        "[4/7] Compile [x64] PerModuleInline.gen.cpp",
+        "[5/7] Link [x64] UnrealEditor-FabMatrixProbe.lib",
+        "[6/7] Link [x64] UnrealEditor-FabMatrixProbe.dll",
+        "[7/7] WriteMetadata FabMatrixEditor.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    },
+    {
+      "config": "d",
+      "label": "defaults: no plugin entries (Fab on by default, ToolsetRegistry off by default)",
+      "target": "Game",
+      "ubtTarget": "FabMatrix",
+      "configuration": "Development",
+      "platform": "Win64",
+      "pluginBlock": [],
+      "exit": 0,
+      "timedOut": false,
+      "seconds": 34,
+      "ubtSeconds": 33.64,
+      "result": "Succeeded",
+      "compileLine": "[9/11] Compile [x64] FabMatrixProbe.cpp",
+      "linkLine": "[10/11] Link [x64] FabMatrix.exe",
+      "binaryOnDisk": true,
+      "uhtManifestModules": {
+        "moduleCount": 255,
+        "Fab": false,
+        "ToolsetRegistry": false
+      },
+      "receiptPlugins": {
+        "Fab": true,
+        "ToolsetRegistry": false,
+        "buildPluginCount": 233,
+        "explicitPlugins": []
+      },
+      "actionLines": [
+        "[1/11] Copy FabMatrix-Default.rc2",
+        "[2/11] Copy D3D12Core.dll",
+        "[3/11] Copy tbbmalloc.dll",
+        "[4/11] Copy tbb12.dll",
+        "[5/11] Copy d3d12SDKLayers.dll",
+        "[6/11] Copy DirectML.dll",
+        "[7/11] Compile Resource [x64] FabMatrix-Default.rc2",
+        "[8/11] Compile [x64] SharedPCH.Engine.Project.ValApi.ValExpApi.Cpp20.cpp",
+        "[9/11] Compile [x64] FabMatrixProbe.cpp",
+        "[10/11] Link [x64] FabMatrix.exe",
+        "[11/11] WriteMetadata FabMatrix.target [NoUba]"
+      ],
+      "pluginLines": [],
+      "ubtLogPluginLines": [],
+      "warningLines": [],
+      "errorLines": [],
+      "toolchainLine": "Using Visual Studio 2022 14.44.35223 toolchain (C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207) and Windows 10.0.26100.0 SDK (C:\\Program Files (x86)\\Windows Kits\\10).",
+      "verdict": "built",
+      "reasons": []
+    }
+  ],
+  "finding": "not reproduced: every configuration compiled and linked the project module with the expected plugin set",
+  "scope": {
+    "tested": [
+      "installed Launcher binary engine with prebuilt Fab 0.0.23",
+      "Visual Studio 2022 MSVC 14.44.35223, Windows SDK 10.0.26100.0",
+      "Win64 only",
+      "Development Editor and Game targets",
+      "a project module that does not reference Fab"
+    ],
+    "notTested": [
+      "a source-built engine (Fab compiled from source)",
+      "Linux and Mac",
+      "Fab 0.0.22",
+      "DebugGame, Debug and Shipping configurations",
+      "packaging (BuildCookRun)",
+      "a project module that calls into Fab",
+      "loading the editor with these plugin sets"
+    ]
+  },
+  "cleanup": {
+    "projectsRemoved": true,
+    "kept": false,
+    "leftoverProcesses": 0
+  }
+}
